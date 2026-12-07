@@ -340,6 +340,15 @@ class MockVrpTelnetServer:
                             else:
                                 await send("Error: Wrong parameter found at '^' position.\r\n" + prompt())
                             continue
+                        if low.startswith("undo vlan batch "):
+                            for tok in line.split()[3:]:
+                                if tok.isdigit():
+                                    self.switch.vlans.discard(int(tok))
+                            await send(
+                                "Info: This operation may take a few seconds. Please wait for a moment...done.\r\n"
+                                + prompt()
+                            )
+                            continue
                         if re.match(r"^vlan\s+\d+$", low):
                             vid = int(low.split()[1])
                             self.switch.vlans.add(vid)

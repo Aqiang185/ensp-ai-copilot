@@ -6,8 +6,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from app.core.audit_matrix import run_full_network_audit
 from app.core.live_state import collect_live_topology_state
-from app.core.safety import find_dangerous_commands, save_config_snapshot
+from app.core.safety import (
+    diff_snapshots,
+    find_dangerous_commands,
+    generate_rollback_commands,
+    get_snapshot,
+    list_snapshots,
+    save_config_snapshot,
+)
 from app.core.session_pool import SessionPool
 from app.core.topo_parser import decode_topo_bytes, parse_ensp_topo
 
@@ -87,6 +95,72 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": "并发抓取所有已连接设备的接口 UP/DOWN、IP、VLAN 及 STP 根桥/阻塞端口实时状态。",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "ensp_run_audit",
+        "description": "执行全网连通性自动验收矩阵：核查拓扑物理链路 UP/DOWN、路由表与 OSPF 邻居摘要，并并发执行跨设备三层接口 ping -a 交叉互测，输出验收得分与异常清单。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_live_state": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "是否在返回中附带完整 live_state 详情（默认 false 以精简上下文）",
+                }
+            },
+        },
+    },
+    {
+        "name": "ensp_list_snapshots",
+        "description": "列出当前拓扑下已保存的设备配置快照列表（可按设备名筛选），返回快照 ID、时间、标签与行数。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "device_name": {
+                    "type": "string",
+                    "description": "可选，指定设备名称（如 LSW1）；留空则返回全部设备快照",
+                }
+            },
+        },
+    },
+    {
+        "name": "ensp_diff_snapshots",
+        "description": "对比两份配置快照的差异，返回标准 unified diff 文本。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "from_snapshot_id": {"type": "string", "description": "基准快照 ID（旧）"},
+                "to_snapshot_id": {"type": "string", "description": "对比快照 ID（新）"},
+            },
+            "required": ["from_snapshot_id", "to_snapshot_id"],
+        },
+    },
+    {
+        "name": "ensp_rollback_snapshot",
+        "description": "将指定华为设备回滚到历史配置快照。默认 dry_run=true 仅预览自动生成的最小化 VRP 回滚命令；确认后传 dry_run=false 执行回滚、自动留存前后快照并可选保存。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "device_name": {"type": "string", "description": "目标设备名称，如 LSW1"},
+                "snapshot_id": {"type": "string", "description": "要回滚到的目标快照 ID"},
+                "dry_run": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "true 仅预览生成的回滚命令，false 实际下发执行（默认 true）",
+                },
+                "commands": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选，自定义覆写要执行的回滚命令列表（留空则自动计算最小回滚命令）",
+                },
+                "save_after": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "回滚执行完成后是否自动 save 持久化（默认 true）",
+                },
+            },
+            "required": ["device_name", "snapshot_id"],
+        },
+    },
 ]
 
 
@@ -137,7 +211,13 @@ class EnspMcpServer:
                 sess = self.pool.get_session(dev.id)
                 assert sess is not None
                 cfg = await sess.get_current_configuration(by_ai=True)
-                snap = save_config_snapshot(dev.id, dev.name, cfg, label="mcp")
+                snap = save_config_snapshot(
+                    dev.id,
+                    dev.name,
+                    cfg,
+                    label="mcp",
+                    topo_name=self.pool.topology.topo_name,
+                )
                 return dev.name, {"snapshot_id": snap.id, "config": cfg}
 
             items = await asyncio.gather(*[fetch(d) for d in connected], return_exceptions=True)
@@ -168,7 +248,13 @@ class EnspMcpServer:
             if not sess or not sess.connected:
                 return {"error": f"设备 {dev_name} 未连接"}
             pre = await sess.get_current_configuration(by_ai=True)
-            save_config_snapshot(sess.device.id, sess.device.name, pre, label="pre-mcp")
+            save_config_snapshot(
+                sess.device.id,
+                sess.device.name,
+                pre,
+                label="pre-mcp",
+                topo_name=self.pool.topology.topo_name,
+            )
             await sess.ensure_user_view(by_ai=True)
             results = []
             for c in commands:
@@ -190,6 +276,116 @@ class EnspMcpServer:
         if name == "ensp_refresh_live_state":
             return await collect_live_topology_state(self.pool)
 
+        if name == "ensp_run_audit":
+            report = await run_full_network_audit(self.pool)
+            if not bool(args.get("include_live_state", False)):
+                report.pop("live_state", None)
+            return report
+
+        if name == "ensp_list_snapshots":
+            dev_name = str(args.get("device_name") or "").strip() or None
+            snaps = list_snapshots(device_name=dev_name, topo_name=self.pool.topology.topo_name)
+            return {
+                "topo_name": self.pool.topology.topo_name,
+                "device_name": dev_name,
+                "count": len(snaps),
+                "snapshots": [s.model_dump() for s in snaps],
+            }
+
+        if name == "ensp_diff_snapshots":
+            from_id = str(args["from_snapshot_id"]).strip()
+            to_id = str(args["to_snapshot_id"]).strip()
+            try:
+                return diff_snapshots(from_id, to_id, topo_name=self.pool.topology.topo_name).model_dump()
+            except KeyError as exc:
+                return {"error": str(exc)}
+
+        if name == "ensp_rollback_snapshot":
+            dev_name = str(args["device_name"]).strip()
+            snap_id = str(args["snapshot_id"]).strip()
+            dry_run = bool(args.get("dry_run", True))
+            save_after = bool(args.get("save_after", True))
+            custom_cmds = args.get("commands")
+
+            sess = self.pool.get_session_by_name(dev_name)
+            if not sess or not sess.connected:
+                return {"error": f"设备 {dev_name} 未连接，无法回滚"}
+
+            topo_name = self.pool.topology.topo_name
+            snap = get_snapshot(snap_id, topo_name=topo_name)
+            if not snap:
+                return {"error": f"目标快照不存在: {snap_id}"}
+
+            current_cfg = await sess.get_current_configuration(by_ai=True)
+            cmds = (
+                [str(c).strip() for c in custom_cmds if str(c).strip()]
+                if custom_cmds is not None
+                else generate_rollback_commands(current_cfg, snap.content)
+            )
+
+            dangerous = find_dangerous_commands(cmds)
+            if dangerous:
+                return {"error": f"回滚命令包含高危操作，已拦截: {dangerous}", "commands": cmds}
+
+            if dry_run:
+                return {
+                    "device": sess.device.name,
+                    "target_snapshot": snap_id,
+                    "dry_run": True,
+                    "commands": cmds,
+                }
+
+            if not cmds:
+                return {
+                    "device": sess.device.name,
+                    "target_snapshot": snap_id,
+                    "dry_run": False,
+                    "executed": 0,
+                    "has_error": False,
+                    "results": [],
+                    "message": "当前配置与目标快照一致，无需回滚。",
+                }
+
+            save_config_snapshot(
+                sess.device.id,
+                sess.device.name,
+                current_cfg,
+                label="pre-mcp-rollback",
+                topo_name=topo_name,
+            )
+            await sess.ensure_user_view(by_ai=True)
+            results = []
+            has_error = False
+            for c in cmds:
+                r = await sess.execute_command(c, timeout=15.0, by_ai=True)
+                results.append(r.model_dump())
+                if r.has_error:
+                    has_error = True
+
+            if save_after:
+                sres = await sess.save_configuration(by_ai=True)
+                results.append(sres.model_dump())
+                if sres.has_error:
+                    has_error = True
+
+            post_cfg = await sess.get_current_configuration(by_ai=True)
+            post_snap = save_config_snapshot(
+                sess.device.id,
+                sess.device.name,
+                post_cfg,
+                label="post-mcp-rollback",
+                topo_name=topo_name,
+            )
+            return {
+                "device": sess.device.name,
+                "target_snapshot": snap_id,
+                "dry_run": False,
+                "executed": len(results),
+                "has_error": has_error,
+                "post_snapshot_id": post_snap.id,
+                "results": results,
+            }
+
         return {"error": f"未知工具: {name}"}
 
     async def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
@@ -207,7 +403,7 @@ class EnspMcpServer:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "ensp-ai-copilot", "version": "0.2.0"},
+                    "serverInfo": {"name": "ensp-ai-copilot", "version": "0.4.0"},
                 },
             }
 

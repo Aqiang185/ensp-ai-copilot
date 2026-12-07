@@ -128,7 +128,109 @@ async def test_mcp_server_jsonrpc_handshake():
     tools_resp = await srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     assert tools_resp is not None
     names = {t["name"] for t in tools_resp["result"]["tools"]}
-    assert {"ensp_load_topology", "ensp_scan_ports", "ensp_refresh_live_state", "ensp_apply_commands"}.issubset(names)
+    assert {
+        "ensp_load_topology",
+        "ensp_scan_ports",
+        "ensp_refresh_live_state",
+        "ensp_apply_commands",
+        "ensp_run_audit",
+        "ensp_list_snapshots",
+        "ensp_diff_snapshots",
+        "ensp_rollback_snapshot",
+    }.issubset(names)
+
+
+@pytest.mark.asyncio
+async def test_mcp_audit_and_snapshot_rollback_flow(tmp_path):
+    import json
+    from app.core.mock_vrp import MockHuaweiSwitch, MockVrpTelnetServer
+    from app.schemas import DeviceInfo, TopologyModel
+
+    sw = MockHuaweiSwitch("LSW_MCP")
+    mock_srv = MockVrpTelnetServer("127.0.0.1", 0, sw)
+    mock_port = await mock_srv.start()
+    try:
+        mcp = EnspMcpServer()
+        topo = TopologyModel(
+            topo_name="__test_mcp_rollback",
+            devices=[
+                DeviceInfo(
+                    id="dev-mcp-1",
+                    name="LSW_MCP",
+                    model="S3700",
+                    role="switch",
+                    host="127.0.0.1",
+                    port=mock_port,
+                    cli_capable=True,
+                )
+            ],
+            links=[],
+        )
+        await mcp.pool.load_topology(topo)
+        await mcp.pool.connect_all()
+
+        # 1. Collect initial baseline snapshot via MCP
+        cfg1 = await mcp.call_tool("ensp_get_all_configs", {})
+        base_snap_id = cfg1["configs"]["LSW_MCP"]["snapshot_id"]
+
+        # 2. Apply a VLAN change via MCP
+        apply_res = await mcp.call_tool(
+            "ensp_apply_commands",
+            {"device_name": "LSW_MCP", "commands": ["system-view", "vlan batch 50", "return"]},
+        )
+        assert not any(r["has_error"] for r in apply_res["results"])
+
+        # 3. Collect second snapshot & diff via MCP
+        cfg2 = await mcp.call_tool("ensp_get_all_configs", {})
+        after_snap_id = cfg2["configs"]["LSW_MCP"]["snapshot_id"]
+
+        list_res = await mcp.call_tool("ensp_list_snapshots", {"device_name": "LSW_MCP"})
+        assert list_res["count"] >= 2
+
+        diff_res = await mcp.call_tool(
+            "ensp_diff_snapshots",
+            {"from_snapshot_id": base_snap_id, "to_snapshot_id": after_snap_id},
+        )
+        assert "+vlan batch 50" in diff_res["diff"]
+
+        # 4. Dry-run rollback preview via MCP
+        preview = await mcp.call_tool(
+            "ensp_rollback_snapshot",
+            {"device_name": "LSW_MCP", "snapshot_id": base_snap_id, "dry_run": True},
+        )
+        assert preview["dry_run"] is True
+        assert "undo vlan batch 50" in preview["commands"]
+
+        # 5. Execute real rollback via MCP
+        exec_res = await mcp.call_tool(
+            "ensp_rollback_snapshot",
+            {"device_name": "LSW_MCP", "snapshot_id": base_snap_id, "dry_run": False, "save_after": False},
+        )
+        assert exec_res["dry_run"] is False
+        assert exec_res["has_error"] is False
+        assert 50 not in sw.vlans
+
+        # 6. Run full network audit via MCP JSON-RPC tools/call
+        audit_rpc = await mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": {"name": "ensp_run_audit", "arguments": {"include_live_state": False}},
+            }
+        )
+        assert audit_rpc is not None
+        assert audit_rpc["result"]["isError"] is False
+        audit_data = json.loads(audit_rpc["result"]["content"][0]["text"])
+        assert audit_data["connected_devices"] == 1
+        assert "live_state" not in audit_data
+    finally:
+        await mcp.pool.disconnect_all()
+        await mock_srv.stop()
+        # Cleanup test snapshots directory
+        import shutil
+        from app.core.safety import _snapshot_dir_for
+        shutil.rmtree(_snapshot_dir_for("__test_mcp_rollback"), ignore_errors=True)
 
 
 def test_parse_vrp_ping_and_topo_isolation():
