@@ -6,6 +6,20 @@
 
 基于 **Python (FastAPI + asyncio Telnet)** + **React (`xterm.js`)** 打造的华为 **eNSP 接入 AI 大模型自动化配置与排障工作台**，同时提供绿色单文件 Windows 桌面程序与标准 MCP Server 模式。
 
+## 界面预览
+
+### 三栏一体化工作台（设备管理 · 活拓扑 + VRP 终端 · AI 助手）
+![主工作台全景](docs/images/workbench.png)
+
+### 交互式「活」拓扑（IP / VLAN / STP 根桥与阻塞口实时叠加）
+![交互式活拓扑视图](docs/images/topology-live.png)
+
+### 全网连通性自动验收矩阵（链路体检 · 路由摘要 · 跨设备 Ping 互测）
+![全网验收矩阵](docs/images/network-audit.png)
+
+### 多模型 API 管理（一键获取模型列表 · 自定义上下文限制）
+![多模型配置弹窗](docs/images/model-settings.png)
+
 ## 核心能力
 
 - **`.topo` 拓扑深度解析**：支持华为 eNSP 1.3 XML 格式，自动提取设备、端口连线、Console 端口、画布实验要求与 PC IP/DHCP 配置，自动消歧重名设备。
