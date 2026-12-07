@@ -137,18 +137,16 @@ export const DeviceSidebar: React.FC<Props> = ({
               </option>
             ))}
           </select>
-          {projects.length > 1 && (
-            <button
-              onClick={() => {
-                const cur = projects.find((p) => p.topo_name === topoName);
-                if (cur) onDeleteProject(cur.slug);
-              }}
-              className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
-              title="删除当前项目记录（不影响本地 .topo 原文件）"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          )}
+          <button
+            onClick={() => {
+              const cur = projects.find((p) => p.topo_name === topoName) || projects[0];
+              if (cur) onDeleteProject(cur.slug);
+            }}
+            className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
+            title="删除当前项目记录（不影响本地 .topo 原文件）"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
         </div>
       )}
 

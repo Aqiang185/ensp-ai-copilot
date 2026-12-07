@@ -9,7 +9,13 @@ from app.config import SAMPLES_DIR
 from app.core.audit_matrix import run_full_network_audit
 from app.core.live_state import collect_live_topology_state
 from app.core.mock_vrp import mock_lab_manager
-from app.core.persistence import delete_saved_project, list_saved_projects, load_project_topology
+from app.core.persistence import (
+    clear_last_topology,
+    delete_saved_project,
+    list_saved_projects,
+    load_project_topology,
+    topo_slug,
+)
 from app.core.report import generate_lab_report_markdown
 from app.core.session_pool import session_pool
 from app.core.topo_parser import decode_topo_bytes, parse_ensp_topo
@@ -128,10 +134,19 @@ async def activate_saved_project(slug: str):
 
 @router.delete("/projects/{slug}")
 async def remove_saved_project(slug: str):
+    is_active = topo_slug(session_pool.topology.topo_name) == topo_slug(slug)
     ok = delete_saved_project(slug)
     if not ok:
         raise HTTPException(status_code=404, detail="项目不存在")
-    return {"deleted": True}
+    remaining = list_saved_projects()
+    cleared_active = False
+    if is_active or not remaining:
+        from app.schemas import TopologyModel
+
+        await session_pool.load_topology(TopologyModel(topo_name=""), persist=False)
+        clear_last_topology()
+        cleared_active = True
+    return {"deleted": True, "remaining": len(remaining), "cleared_active": cleared_active}
 
 
 @router.get("/export-report")

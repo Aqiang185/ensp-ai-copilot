@@ -174,16 +174,30 @@ async def activate_profile(profile_id: str):
 @router.delete("/llm/profiles/{profile_id}")
 async def delete_profile(profile_id: str):
     current = load_llm_settings()
-    if len(current.profiles) <= 1:
-        raise HTTPException(status_code=400, detail="至少需要保留一个模型配置方案")
     before = len(current.profiles)
     current.profiles = [p for p in current.profiles if p.id != profile_id]
     if len(current.profiles) == before:
         raise HTTPException(status_code=404, detail="模型配置方案不存在")
-    if current.active_profile_id == profile_id:
+    reset_to_default = False
+    if not current.profiles:
+        current.profiles = [
+            LLMProfile(
+                id="default",
+                name="默认模型",
+                base_url="https://api.deepseek.com/v1",
+                api_key="",
+                model="deepseek-chat",
+                temperature=0.2,
+                max_agent_turns=12,
+                context_limit=128000,
+            )
+        ]
+        current.active_profile_id = "default"
+        reset_to_default = True
+    elif current.active_profile_id == profile_id:
         current.active_profile_id = current.profiles[0].id
     save_llm_settings(current)
-    return {"deleted": True, **_serialize_settings(current)}
+    return {"deleted": True, "reset_to_default": reset_to_default, **_serialize_settings(current)}
 
 
 @router.post("/llm/models")

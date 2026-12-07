@@ -481,8 +481,19 @@ export default function App() {
       setProjects(res.projects || []);
       if (res.projects && res.projects.length > 0) {
         await handleSwitchProject(res.projects[0].slug);
+        notify("已移除该项目历史记录");
+      } else {
+        setTopoName("");
+        setDevices([]);
+        setLinks([]);
+        setNotes([]);
+        setLiveState(null);
+        setSelectedId(null);
+        setMessages([]);
+        setTelemetry(null);
+        syncAgentTopo("");
+        notify("已删除最后一个项目，工作台已清空");
       }
-      notify("已移除该项目历史记录");
     } catch (e) {
       notify(`删除失败: ${(e as Error).message}`);
     }

@@ -115,6 +115,14 @@ def delete_saved_project(slug: str) -> bool:
     return removed
 
 
+def clear_last_topology() -> None:
+    try:
+        if LAST_TOPO_FILE.exists():
+            LAST_TOPO_FILE.unlink()
+    except Exception:
+        pass
+
+
 def _history_path(topo_name: str | None) -> Path:
     return HISTORIES_DIR / f"{topo_slug(topo_name)}.json"
 
