@@ -1,0 +1,1217 @@
+import React, { useEffect, useState } from "react";
+import { X, Save, Plus, GitCompare, Trash2, RotateCcw, Radar, Check, Loader2, ClipboardCheck, AlertTriangle, CheckCircle2, XCircle, Wrench, RefreshCw, Search, ChevronDown } from "lucide-react";
+import type { DeviceInfo, DeviceRole, LLMSettings, NetworkAuditReport, PortScanResult, RemoteModelInfo, SnapshotMeta } from "../types";
+import { api } from "../api";
+
+/* ---------- Multi-Profile LLM Settings Modal ---------- */
+const PRESETS = [
+  { label: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", context_limit: 128000 },
+  { label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o", context_limit: 128000 },
+  { label: "通义千问 (DashScope)", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", context_limit: 128000 },
+  { label: "Ollama 本地", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5:14b", context_limit: 32768 },
+];
+
+const CTX_PRESETS = [
+  { label: "32K", value: 32768 },
+  { label: "64K", value: 64000 },
+  { label: "128K", value: 128000 },
+  { label: "200K", value: 200000 },
+  { label: "1M", value: 1000000 },
+];
+
+function fmtCtxLimit(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(n);
+}
+
+export const SettingsModal: React.FC<{
+  open: boolean;
+  settings: LLMSettings | null;
+  onClose: () => void;
+  onSaved: (s: LLMSettings) => void;
+}> = ({ open, settings, onClose, onSaved }) => {
+  const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [profileName, setProfileName] = useState("默认模型");
+  const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("deepseek-chat");
+  const [temperature, setTemperature] = useState(0.2);
+  const [maxTurns, setMaxTurns] = useState(12);
+  const [contextLimit, setContextLimit] = useState(128000);
+  const [saving, setSaving] = useState(false);
+
+  const [remoteModels, setRemoteModels] = useState<RemoteModelInfo[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [modelListOpen, setModelListOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+
+  const resetModelFetchState = () => {
+    setRemoteModels([]);
+    setFetchError(null);
+    setModelListOpen(false);
+    setModelSearch("");
+  };
+
+  const loadProfileIntoForm = (profId?: string) => {
+    if (!settings) return;
+    const p = settings.profiles.find((x) => x.id === (profId || settings.active_profile_id)) || settings.profiles[0];
+    if (p) {
+      setEditingId(p.id);
+      setProfileName(p.name);
+      setBaseUrl(p.base_url);
+      setModel(p.model);
+      setTemperature(p.temperature);
+      setMaxTurns(p.max_agent_turns);
+      setContextLimit(p.context_limit || 128000);
+      setApiKey("");
+      resetModelFetchState();
+    }
+  };
+
+  useEffect(() => {
+    if (open && settings) {
+      loadProfileIntoForm(settings.active_profile_id);
+    }
+  }, [settings, open]);
+
+  if (!open) return null;
+
+  const currentProfile = settings?.profiles.find((p) => p.id === editingId);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const safeCtx = Math.max(4096, Math.round(Number(contextLimit) || 128000));
+      const updated = await api.upsertProfile({
+        id: editingId,
+        name: profileName.trim() || model.trim(),
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim() || undefined,
+        model: model.trim(),
+        temperature,
+        max_agent_turns: maxTurns,
+        context_limit: safeCtx,
+      });
+      onSaved(updated);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    if (!baseUrl.trim()) {
+      setFetchError("请先填写 API Base URL");
+      return;
+    }
+    setFetchingModels(true);
+    setFetchError(null);
+    try {
+      const res = await api.fetchModels({
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim() || undefined,
+        profile_id: editingId,
+      });
+      setRemoteModels(res.models || []);
+      setModelSearch("");
+      setModelListOpen(true);
+      if (!res.models || res.models.length === 0) {
+        setFetchError("接口返回成功，但模型列表为空");
+      }
+    } catch (e) {
+      setFetchError((e as Error).message || "获取模型列表失败");
+      setModelListOpen(false);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleSelectRemoteModel = (m: RemoteModelInfo) => {
+    setModel(m.id);
+    if (m.context_limit && m.context_limit >= 4096) {
+      setContextLimit(m.context_limit);
+    }
+    setModelListOpen(false);
+  };
+
+  const handleNewProfile = () => {
+    setEditingId(undefined);
+    setProfileName("新模型方案");
+    setBaseUrl("https://api.deepseek.com/v1");
+    setModel("deepseek-chat");
+    setApiKey("");
+    setTemperature(0.2);
+    setMaxTurns(16);
+    setContextLimit(128000);
+    resetModelFetchState();
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    const updated = await api.deleteProfile(id);
+    onSaved(updated);
+  };
+
+  const filteredModels = modelSearch.trim()
+    ? remoteModels.filter((m) =>
+        m.id.toLowerCase().includes(modelSearch.trim().toLowerCase()) ||
+        (m.owned_by || "").toLowerCase().includes(modelSearch.trim().toLowerCase())
+      )
+    : remoteModels;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between shrink-0">
+          <h3 className="text-sm font-semibold text-slate-100">多模型 API 配置管理（OpenAI 兼容）</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3 text-xs overflow-y-auto flex-1">
+          {/* Saved profiles strip */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-slate-400">已保存方案（点击切换编辑）</span>
+              <button
+                onClick={handleNewProfile}
+                className="text-sky-400 hover:text-sky-300 flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新增方案
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(settings?.profiles || []).map((p) => {
+                const isSelected = editingId === p.id;
+                const isActive = settings?.active_profile_id === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center gap-1 rounded-md border px-2 py-1 cursor-pointer transition ${
+                      isSelected
+                        ? "bg-blue-600/25 border-blue-500 text-blue-200"
+                        : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
+                    }`}
+                    onClick={() => loadProfileIntoForm(p.id)}
+                  >
+                    {isActive && <Check className="w-3 h-3 text-emerald-400" />}
+                    <span>{p.name}</span>
+                    {(settings?.profiles.length || 0) > 1 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteProfile(p.id);
+                        }}
+                        className="ml-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        title="删除此方案"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {!editingId && (
+                <span className="px-2 py-1 rounded-md border border-dashed border-sky-500/60 text-sky-300 bg-sky-950/30">
+                  * 新建中
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Quick presets */}
+          <div>
+            <span className="text-slate-400 block mb-1.5">快速预设</span>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  onClick={() => {
+                    setBaseUrl(p.base_url);
+                    setModel(p.model);
+                    setContextLimit(p.context_limit);
+                    if (!editingId) setProfileName(p.label);
+                    resetModelFetchState();
+                  }}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="text-slate-300 block mb-1">API Base URL</label>
+            <input
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="text-slate-300 block mb-1">
+              API Key{" "}
+              {currentProfile?.has_api_key && (
+                <span className="text-emerald-400 font-mono">
+                  （已配置: {currentProfile.api_key_masked}，留空保持不变）
+                </span>
+              )}
+            </label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={currentProfile?.has_api_key ? "留空则保留原 Key" : "sk-..."}
+              className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-5 gap-3">
+            <div className="col-span-2">
+              <label className="text-slate-300 block mb-1">方案名称</label>
+              <input
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                placeholder="如 DeepSeek 快速"
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+            <div className="col-span-3">
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-slate-300">模型名称</label>
+                {remoteModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setModelListOpen((v) => !v)}
+                    className="text-[11px] text-emerald-400 hover:text-emerald-300 flex items-center gap-0.5 cursor-pointer"
+                  >
+                    已获取 {remoteModels.length} 个
+                    <ChevronDown className={`w-3 h-3 transition-transform ${modelListOpen ? "rotate-180" : ""}`} />
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="手动输入或点击右侧获取"
+                  className="flex-1 min-w-0 rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100 font-mono text-[11.5px] focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels || !baseUrl.trim()}
+                  title="请求 API Base URL 下的 /models 接口一键拉取可用模型"
+                  className="shrink-0 px-2.5 py-1.5 rounded-md bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+                >
+                  {fetchingModels ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>{fetchingModels ? "获取中" : "获取模型"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Fetch Error Banner */}
+          {fetchError && (
+            <div className="rounded-md bg-rose-950/50 border border-rose-500/40 px-2.5 py-1.5 text-[11px] text-rose-300 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="break-all">{fetchError}</span>
+            </div>
+          )}
+
+          {/* Fetched Models Picker Panel */}
+          {modelListOpen && remoteModels.length > 0 && (
+            <div className="rounded-lg bg-[#0d1526] border border-slate-700 overflow-hidden">
+              <div className="px-2.5 py-1.5 border-b border-slate-800 flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <input
+                  value={modelSearch}
+                  onChange={(e) => setModelSearch(e.target.value)}
+                  placeholder={`筛选模型（共 ${remoteModels.length} 个，点击自动填充名称与上下文）...`}
+                  className="flex-1 bg-transparent text-slate-200 text-[11.5px] focus:outline-none placeholder:text-slate-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setModelListOpen(false)}
+                  className="text-slate-500 hover:text-slate-300 cursor-pointer"
+                  title="收起列表"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/70">
+                {filteredModels.length === 0 ? (
+                  <div className="px-3 py-3 text-center text-slate-500 text-[11px]">无匹配模型</div>
+                ) : (
+                  filteredModels.map((m) => {
+                    const selected = m.id === model;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelectRemoteModel(m)}
+                        className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                          selected ? "bg-blue-600/25 text-blue-200" : "hover:bg-slate-800/80 text-slate-200"
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          {selected && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
+                          <span className="font-mono text-[11.5px] truncate">{m.id}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {m.owned_by && (
+                            <span className="text-[10px] text-slate-500 max-w-[90px] truncate">
+                              {m.owned_by}
+                            </span>
+                          )}
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-emerald-300"
+                            title={`识别/推断上下文窗口: ${m.context_limit.toLocaleString()} tokens`}
+                          >
+                            {fmtCtxLimit(m.context_limit)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Context Limit */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-slate-300">
+                上下文限制 (Tokens){" "}
+                <span className="text-emerald-400 font-mono">({fmtCtxLimit(contextLimit)})</span>
+              </label>
+              <div className="flex items-center gap-1">
+                {CTX_PRESETS.map((c) => (
+                  <button
+                    key={c.label}
+                    type="button"
+                    onClick={() => setContextLimit(c.value)}
+                    className={`px-1.5 py-0.5 rounded text-[10.5px] font-mono border cursor-pointer transition ${
+                      contextLimit === c.value
+                        ? "bg-emerald-600/25 border-emerald-500/60 text-emerald-300"
+                        : "bg-slate-800/90 border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-700"
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="number"
+              min={4096}
+              max={4000000}
+              step={1024}
+              value={contextLimit}
+              onChange={(e) => setContextLimit(Number(e.target.value))}
+              className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 font-mono focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 items-center">
+            <div>
+              <label className="text-slate-300 block mb-1">Temperature ({temperature})</label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.1}
+                value={temperature}
+                onChange={(e) => setTemperature(Number(e.target.value))}
+                className="w-full accent-blue-500"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">最大 Agent 轮次（深度模式）</label>
+              <input
+                type="number"
+                min={2}
+                max={30}
+                value={maxTurns}
+                onChange={(e) => setMaxTurns(Number(e.target.value))}
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-700 flex justify-end gap-2 shrink-0">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={saving || !baseUrl.trim() || !model.trim()}
+            className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {saving ? "保存中..." : "保存并启用此方案"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- Add Device Modal (with optional USG auth) ---------- */
+export const AddDeviceModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onAdded: () => void;
+}> = ({ open, onClose, onAdded }) => {
+  const [name, setName] = useState("FW1");
+  const [model, setModel] = useState("USG6000V");
+  const [role, setRole] = useState<DeviceRole>("firewall");
+  const [host, setHost] = useState("127.0.0.1");
+  const [port, setPort] = useState(2008);
+  const [username, setUsername] = useState("admin");
+  const [password, setPassword] = useState("Admin@123");
+  const [submitting, setSubmitting] = useState(false);
+
+  if (!open) return null;
+
+  const handleAdd = async () => {
+    setSubmitting(true);
+    try {
+      await api.addDevice({
+        name: name.trim(),
+        model: model.trim(),
+        role,
+        host: host.trim(),
+        port,
+        cli_capable: role !== "pc" && role !== "cloud",
+        username: role === "firewall" ? username.trim() : "",
+        password: role === "firewall" ? password : "",
+      });
+      onAdded();
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-sm rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-100">手动添加 eNSP 设备</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-slate-300 block mb-1">设备名称</label>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">设备型号</label>
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="text-slate-300 block mb-1">角色类型</label>
+            <select
+              value={role}
+              onChange={(e) => {
+                const r = e.target.value as DeviceRole;
+                setRole(r);
+                if (r === "switch") setModel("S5700");
+                else if (r === "router") setModel("AR2240");
+                else if (r === "firewall") setModel("USG6000V");
+                else if (r === "ac") setModel("AC6605");
+              }}
+              className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100"
+            >
+              <option value="switch">交换机 (Switch)</option>
+              <option value="router">路由器 (Router)</option>
+              <option value="firewall">防火墙 (USG6000V)</option>
+              <option value="ac">无线控制器 (AC)</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-2">
+              <label className="text-slate-300 block mb-1">Telnet 主机</label>
+              <input
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100 font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">端口</label>
+              <input
+                type="number"
+                value={port}
+                onChange={(e) => setPort(Number(e.target.value))}
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100 font-mono"
+              />
+            </div>
+          </div>
+          {role === "firewall" && (
+            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-700/70">
+              <div>
+                <label className="text-slate-400 block mb-1">登录用户名（USG）</label>
+                <input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">登录密码</label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100 font-mono"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-700 flex justify-end gap-2">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            onClick={handleAdd}
+            disabled={submitting || !name.trim()}
+            className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white font-medium flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            添加
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- Snapshot Diff & One-Click Rollback Modal ---------- */
+export const SnapshotModal: React.FC<{
+  device: DeviceInfo | null;
+  onClose: () => void;
+  onRolledBack?: (msg: string) => void;
+}> = ({ device, onClose, onRolledBack }) => {
+  const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
+  const [fromId, setFromId] = useState("");
+  const [toId, setToId] = useState("");
+  const [diffText, setDiffText] = useState("");
+  const [rollbackDraft, setRollbackDraft] = useState<string | null>(null);
+  const [loadingRb, setLoadingRb] = useState(false);
+
+  const loadSnaps = () => {
+    if (!device) return;
+    api.getSnapshots(device.id).then((res) => {
+      setSnapshots(res.snapshots);
+      if (res.snapshots.length >= 2) {
+        setToId(res.snapshots[0].id);
+        setFromId(res.snapshots[1].id);
+      } else if (res.snapshots.length === 1) {
+        setFromId(res.snapshots[0].id);
+      }
+    });
+  };
+
+  useEffect(() => {
+    setRollbackDraft(null);
+    loadSnaps();
+  }, [device]);
+
+  useEffect(() => {
+    if (fromId && toId && fromId !== toId) {
+      api.getSnapshotDiff(fromId, toId).then((res) => setDiffText(res.diff)).catch(() => {});
+    }
+  }, [fromId, toId]);
+
+  if (!device) return null;
+
+  const handlePreviewRollback = async () => {
+    if (!fromId) return;
+    setLoadingRb(true);
+    try {
+      const res = await api.rollbackDevice(device.id, fromId, { dry_run: true });
+      const cmds = res.commands || [];
+      setRollbackDraft(cmds.length ? cmds.join("\n") : "# 当前运行配置已与该快照一致，无需回滚");
+    } catch (e) {
+      onRolledBack?.(`回滚预览失败: ${(e as Error).message}`);
+    } finally {
+      setLoadingRb(false);
+    }
+  };
+
+  const handleExecuteRollback = async () => {
+    if (!fromId || !rollbackDraft) return;
+    const cmds = rollbackDraft
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
+    if (!cmds.length) return;
+    setLoadingRb(true);
+    try {
+      const res = await api.rollbackDevice(device.id, fromId, {
+        dry_run: false,
+        commands: cmds,
+        save_after: true,
+      });
+      setRollbackDraft(null);
+      loadSnaps();
+      onRolledBack?.(
+        res.has_error
+          ? `${device.name} 回滚已执行（部分命令有告警，请在终端核查）`
+          : `${device.name} 已成功回滚并保存配置（执行 ${res.executed} 条命令）`
+      );
+    } catch (e) {
+      onRolledBack?.(`回滚执行失败: ${(e as Error).message}`);
+    } finally {
+      setLoadingRb(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl max-h-[85vh] rounded-xl bg-[#162036] border border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <GitCompare className="w-4 h-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-slate-100">配置快照对比与一键回滚 — {device.name}</h3>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 flex-1 overflow-y-auto space-y-3 text-xs">
+          {snapshots.length === 0 ? (
+            <p className="text-slate-400 py-8 text-center">
+              当前设备暂无快照，可先点击「采集配置」或让 AI 执行一次配置。
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-400 block mb-1">基准快照（也是回滚目标）</label>
+                  <select
+                    value={fromId}
+                    onChange={(e) => {
+                      setFromId(e.target.value);
+                      setRollbackDraft(null);
+                    }}
+                    className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-200"
+                  >
+                    {snapshots.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        [{s.label}] {s.timestamp} ({s.line_count} 行)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">对比快照（新）</label>
+                  <select
+                    value={toId}
+                    onChange={(e) => setToId(e.target.value)}
+                    disabled={snapshots.length < 2}
+                    className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-200 disabled:opacity-50"
+                  >
+                    {snapshots.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        [{s.label}] {s.timestamp} ({s.line_count} 行)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Rollback action bar */}
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/70 border border-slate-700/80 px-3 py-2">
+                <span className="text-slate-300">
+                  可将 <b>{device.name}</b> 当前运行配置一键恢复至所选「基准快照」状态（先预览可编辑回滚命令）
+                </span>
+                <button
+                  onClick={handlePreviewRollback}
+                  disabled={loadingRb || !fromId}
+                  className="px-3 py-1.5 rounded bg-amber-600/25 hover:bg-amber-600/35 text-amber-300 border border-amber-500/40 font-medium flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  {loadingRb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                  生成回滚命令
+                </button>
+              </div>
+
+              {rollbackDraft !== null && (
+                <div className="rounded-lg border border-amber-500/50 bg-amber-950/25 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-amber-300 font-semibold">
+                    <span>回滚命令预览（可手工修改后执行）</span>
+                    <button
+                      onClick={() => setRollbackDraft(null)}
+                      className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      收起
+                    </button>
+                  </div>
+                  <textarea
+                    value={rollbackDraft}
+                    onChange={(e) => setRollbackDraft(e.target.value)}
+                    rows={Math.min(12, Math.max(4, rollbackDraft.split("\n").length + 1))}
+                    spellCheck={false}
+                    className="w-full rounded bg-[#090d16] border border-slate-700 p-2 font-mono text-[11px] text-amber-200 focus:outline-none focus:border-amber-400"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      onClick={() => setRollbackDraft(null)}
+                      className="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      onClick={handleExecuteRollback}
+                      disabled={loadingRb || rollbackDraft.trim().startsWith("#")}
+                      className="px-3.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium cursor-pointer disabled:opacity-40"
+                    >
+                      {loadingRb ? "回滚执行中..." : "确认执行回滚并保存"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {snapshots.length >= 2 && (
+                <pre className="rounded-lg bg-[#090d16] border border-slate-800 p-3 font-mono text-[11px] overflow-x-auto leading-relaxed">
+                  {diffText.split("\n").map((line, i) => {
+                    const cls = line.startsWith("+")
+                      ? "text-emerald-400"
+                      : line.startsWith("-")
+                      ? "text-rose-400"
+                      : line.startsWith("@@")
+                      ? "text-sky-400"
+                      : "text-slate-300";
+                    return (
+                      <div key={i} className={cls}>
+                        {line}
+                      </div>
+                    );
+                  })}
+                </pre>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- Local eNSP Port Scanner Modal ---------- */
+export const PortScanModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onUpdated: () => void;
+}> = ({ open, onClose, onUpdated }) => {
+  const [scanning, setScanning] = useState(false);
+  const [result, setResult] = useState<PortScanResult | null>(null);
+  const [portEdits, setPortEdits] = useState<Record<string, number>>({});
+
+  const doScan = async () => {
+    setScanning(true);
+    try {
+      const res = await api.scanPorts();
+      setResult(res);
+      const initEdits: Record<string, number> = {};
+      res.missing_devices.forEach((d, i) => {
+        initEdits[d.id] = res.unassigned_ports[i] ?? d.expected_port;
+      });
+      setPortEdits(initEdits);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) doScan();
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleApplyPort = async (devId: string) => {
+    const newPort = portEdits[devId];
+    if (!newPort) return;
+    await api.updateDevice(devId, { port: newPort });
+    onUpdated();
+    await doScan();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-lg rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Radar className="w-4 h-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-slate-100">本机 eNSP 串口端口探测 (2000–2050)</h3>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3 text-xs max-h-[70vh] overflow-y-auto">
+          {scanning || !result ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+              正在并发探测 127.0.0.1:2000–2050...
+            </div>
+          ) : (
+            <>
+              <div className="rounded-lg bg-slate-900 border border-slate-800 p-3">
+                <div className="text-slate-400 mb-1.5">
+                  当前开放端口（共 <b className="text-emerald-400">{result.open_ports.length}</b> 个）
+                </div>
+                {result.open_ports.length === 0 ? (
+                  <p className="text-amber-300">未检测到开放的 eNSP Console 端口，请确认 eNSP 中设备已开机启动。</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 font-mono">
+                    {result.matched.map((m) => (
+                      <span
+                        key={m.port}
+                        className="px-2 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-700/50"
+                      >
+                        :{m.port} ({m.device})
+                      </span>
+                    ))}
+                    {result.unassigned_ports.map((pt) => (
+                      <span
+                        key={pt}
+                        className="px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/50"
+                      >
+                        :{pt} (未绑定)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {result.missing_devices.length > 0 && (
+                <div className="rounded-lg bg-rose-950/25 border border-rose-800/50 p-3 space-y-2">
+                  <div className="text-rose-300 font-semibold">以下设备预期端口未响应（可手动校准端口号）：</div>
+                  {result.missing_devices.map((d) => (
+                    <div key={d.id} className="flex items-center justify-between gap-2">
+                      <span className="text-slate-200 font-medium">
+                        {d.name} <span className="text-slate-500 font-mono">(原 :{d.expected_port})</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          value={portEdits[d.id] ?? d.expected_port}
+                          onChange={(e) =>
+                            setPortEdits((prev) => ({ ...prev, [d.id]: Number(e.target.value) }))
+                          }
+                          className="w-20 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-slate-100 font-mono"
+                        />
+                        <button
+                          onClick={() => handleApplyPort(d.id)}
+                          className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                        >
+                          修正
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-700 flex justify-between">
+          <button
+            onClick={doScan}
+            disabled={scanning}
+            className="px-3 py-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+          >
+            重新扫描
+          </button>
+          <button
+            onClick={onClose}
+            className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- Full-Network Acceptance Audit Modal ---------- */
+export const AuditModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onLiveStateUpdated?: (st: NonNullable<NetworkAuditReport["live_state"]>) => void;
+  onSendIssuesToAi?: (prompt: string) => void;
+}> = ({ open, onClose, onLiveStateUpdated, onSendIssuesToAi }) => {
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState<NetworkAuditReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const runAudit = async () => {
+    setRunning(true);
+    setError(null);
+    try {
+      const res = await api.runNetworkAudit();
+      setReport(res);
+      if (res.live_state && onLiveStateUpdated) {
+        onLiveStateUpdated(res.live_state);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) runAudit();
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleAskAiFix = () => {
+    if (!report || !onSendIssuesToAi) return;
+    const summary = report.issues.map((x, i) => `${i + 1}. ${x}`).join("\n");
+    const prompt = `全网自动验收发现以下异常（当前通过率 ${report.score}%，${report.passed_checks}/${report.total_checks} 项通过）：\n${summary}\n\n请帮我排查根因并制定修复配置方案。`;
+    onSendIssuesToAi(prompt);
+    onClose();
+  };
+
+  const scoreColor =
+    (report?.score ?? 0) >= 90
+      ? "text-emerald-400"
+      : (report?.score ?? 0) >= 60
+      ? "text-amber-400"
+      : "text-rose-400";
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl max-h-[86vh] rounded-xl bg-[#162036] border border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ClipboardCheck className="w-4 h-4 text-sky-400" />
+            <h3 className="text-sm font-semibold text-slate-100">全网连通性自动验收矩阵</h3>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 flex-1 overflow-y-auto space-y-4 text-xs">
+          {running ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2.5 text-slate-300">
+              <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+              <p>正在并发执行链路体检、路由协议核查与三层网关 ping -a 交叉互测...</p>
+            </div>
+          ) : error ? (
+            <div className="p-4 rounded-lg bg-rose-950/50 border border-rose-800 text-rose-200">{error}</div>
+          ) : report ? (
+            <>
+              {/* KPI cards */}
+              <div className="grid grid-cols-4 gap-3">
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3">
+                  <div className="text-slate-400 text-[11px]">验收得分</div>
+                  <div className={`text-2xl font-bold font-mono mt-0.5 ${scoreColor}`}>{report.score}%</div>
+                  <div className="text-[10.5px] text-slate-500">
+                    {report.passed_checks}/{report.total_checks} 项通过
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3">
+                  <div className="text-slate-400 text-[11px]">在线设备 / 三层端点</div>
+                  <div className="text-lg font-semibold font-mono text-slate-100 mt-1">
+                    {report.connected_devices} 台 / {report.l3_endpoint_count} IP
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3">
+                  <div className="text-slate-400 text-[11px]">物理链路健康</div>
+                  <div className="text-lg font-semibold font-mono text-emerald-300 mt-1">
+                    {report.link_checks.filter((l) => l.ok).length}/{report.link_checks.length} UP
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3">
+                  <div className="text-slate-400 text-[11px]">跨网段 Ping 互测</div>
+                  <div className="text-lg font-semibold font-mono text-sky-300 mt-1">
+                    {report.ping_matrix.filter((p) => p.reachable).length}/{report.ping_matrix.length} 通
+                  </div>
+                </div>
+              </div>
+
+              {/* Issues Alert */}
+              {report.issues.length > 0 && (
+                <div className="rounded-lg bg-amber-950/30 border border-amber-600/40 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4" />
+                      检测到 {report.issues.length} 项异常
+                    </span>
+                    {onSendIssuesToAi && (
+                      <button
+                        onClick={handleAskAiFix}
+                        className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Wrench className="w-3 h-3" />
+                        发给 AI 排障
+                      </button>
+                    )}
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-amber-100/90 font-mono text-[11px]">
+                    {report.issues.map((it, idx) => (
+                      <li key={idx}>{it}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Pairwise Ping Matrix */}
+              <div>
+                <h4 className="font-semibold text-slate-200 mb-2">三层网关 / 接口交叉 Ping 矩阵</h4>
+                {report.ping_matrix.length === 0 ? (
+                  <p className="text-slate-500 bg-slate-900/60 border border-slate-800 rounded p-3">
+                    当前暂无可互测的跨设备三层 IP（请先配置路由器接口或交换机 Vlanif IP 后重新验收）。
+                  </p>
+                ) : (
+                  <div className="rounded-lg border border-slate-800 overflow-hidden">
+                    <table className="w-full text-left border-collapse font-mono text-[11px]">
+                      <thead className="bg-slate-900 text-slate-400">
+                        <tr>
+                          <th className="px-3 py-2">源设备 (源 IP)</th>
+                          <th className="px-3 py-2">目标设备 (目标 IP)</th>
+                          <th className="px-3 py-2">丢包率</th>
+                          <th className="px-3 py-2">平均延迟</th>
+                          <th className="px-3 py-2">结果</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800 bg-[#0c1322]">
+                        {report.ping_matrix.map((pm, idx) => (
+                          <tr key={idx}>
+                            <td className="px-3 py-1.5 text-slate-200">
+                              {pm.src_device} <span className="text-slate-400">({pm.src_ip})</span>
+                            </td>
+                            <td className="px-3 py-1.5 text-slate-200">
+                              {pm.dst_device} <span className="text-slate-400">({pm.dst_ip})</span>
+                            </td>
+                            <td className="px-3 py-1.5 text-slate-300">{pm.loss_pct.toFixed(0)}%</td>
+                            <td className="px-3 py-1.5 text-slate-300">
+                              {pm.avg_ms !== null ? `${pm.avg_ms} ms` : "-"}
+                            </td>
+                            <td className="px-3 py-1.5">
+                              {pm.reachable ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-400 font-sans font-medium">
+                                  <CheckCircle2 className="w-3.5 h-3.5" /> 互通
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-rose-400 font-sans font-medium">
+                                  <XCircle className="w-3.5 h-3.5" /> 不通
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Link checks + Routing protocol summary */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <h4 className="font-semibold text-slate-200 mb-2">链路端口状态检查</h4>
+                  <div className="rounded-lg border border-slate-800 bg-[#0c1322] divide-y divide-slate-800/80 max-h-48 overflow-y-auto font-mono text-[11px]">
+                    {report.link_checks.map((lk, idx) => (
+                      <div key={idx} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate text-slate-300">
+                          {lk.src_device}:{lk.src_interface.replace("GigabitEthernet", "GE").replace("Ethernet", "E")} ↔{" "}
+                          {lk.dst_device}:{lk.dst_interface.replace("GigabitEthernet", "GE").replace("Ethernet", "E")}
+                        </span>
+                        <span className={lk.ok ? "text-emerald-400 shrink-0" : "text-rose-400 shrink-0"}>
+                          {lk.ok ? "UP" : `${lk.src_status} / ${lk.dst_status}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="font-semibold text-slate-200 mb-2">路由表与协议摘要</h4>
+                  <div className="rounded-lg border border-slate-800 bg-[#0c1322] divide-y divide-slate-800/80 max-h-48 overflow-y-auto font-mono text-[11px]">
+                    {Object.entries(report.routing).map(([devName, rt]) => {
+                      const rs = rt.routes_summary || {};
+                      const parts = Object.entries(rs)
+                        .filter(([k]) => k !== "summary")
+                        .map(([k, v]) => `${k.toUpperCase()}:${v.active}`);
+                      return (
+                        <div key={devName} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <span className="text-slate-200 font-semibold">{devName}</span>
+                          <span className="text-slate-400 truncate">
+                            {parts.length ? parts.join(" ") : "L2 / 无路由"}
+                            {(rt.ospf_full_peers || 0) > 0 && (
+                              <span className="ml-1.5 text-sky-400">OSPF-Full:{rt.ospf_full_peers}</span>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-700 flex justify-between">
+          <button
+            onClick={runAudit}
+            disabled={running}
+            className="px-3 py-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer disabled:opacity-50"
+          >
+            重新执行验收
+          </button>
+          <button
+            onClick={onClose}
+            className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

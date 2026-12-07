@@ -1,0 +1,193 @@
+import type {
+  CanvasNote,
+  DeviceInfo,
+  DeviceRole,
+  LinkInfo,
+  LiveTopologyState,
+  LLMSettings,
+  NetworkAuditReport,
+  PortScanResult,
+  RemoteModelInfo,
+  SavedProject,
+  SnapshotMeta,
+  TopologyData,
+} from "./types";
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      detail = data.detail || detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export function wsUrl(path: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${path}`;
+}
+
+export const api = {
+  getTopology: () => req<TopologyData>("/api/topology"),
+
+  refreshLiveState: () =>
+    req<LiveTopologyState>("/api/topology/refresh-state", { method: "POST" }),
+
+  runNetworkAudit: () =>
+    req<NetworkAuditReport>("/api/topology/audit", { method: "POST" }),
+
+  getProjects: () =>
+    req<{ active_topo: string; projects: SavedProject[] }>("/api/topology/projects"),
+
+  activateProject: (slug: string) =>
+    req<{
+      topo_name: string;
+      devices: DeviceInfo[];
+      links: LinkInfo[];
+      positioned_notes: CanvasNote[];
+      device_count: number;
+      cli_device_count: number;
+      link_count: number;
+    }>(`/api/topology/projects/${encodeURIComponent(slug)}/activate`, { method: "POST" }),
+
+  deleteProject: (slug: string) =>
+    req<{ deleted: boolean }>(`/api/topology/projects/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+
+  getDevices: () => req<{ devices: DeviceInfo[] }>("/api/devices"),
+
+  scanPorts: () => req<PortScanResult>("/api/devices/scan-ports"),
+
+  uploadTopo: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<{
+      topo_name: string;
+      devices: DeviceInfo[];
+      links: LinkInfo[];
+      positioned_notes: CanvasNote[];
+      device_count: number;
+      cli_device_count: number;
+      link_count: number;
+    }>("/api/topology/upload", { method: "POST", body: fd });
+  },
+
+  addDevice: (payload: {
+    name: string;
+    model: string;
+    role: DeviceRole;
+    host: string;
+    port: number;
+    cli_capable: boolean;
+    username?: string;
+    password?: string;
+  }) =>
+    req<DeviceInfo>("/api/devices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateDevice: (id: string, payload: Partial<Pick<DeviceInfo, "name" | "host" | "port" | "model">>) =>
+    req<DeviceInfo>(`/api/devices/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDevice: (id: string) => req<{ deleted: boolean }>(`/api/devices/${id}`, { method: "DELETE" }),
+
+  connectDevice: (id: string) => req<DeviceInfo>(`/api/devices/${id}/connect`, { method: "POST" }),
+
+  disconnectDevice: (id: string) => req<DeviceInfo>(`/api/devices/${id}/disconnect`, { method: "POST" }),
+
+  connectAll: () =>
+    req<{ results: Array<{ id: string; name: string; connected: boolean; error: string | null }> }>(
+      "/api/devices/connect-all",
+      { method: "POST" }
+    ),
+
+  collectDeviceConfig: (id: string) =>
+    req<{ device: string; snapshot: SnapshotMeta; config: string }>(`/api/devices/${id}/config`),
+
+  getSnapshots: (id: string) => req<{ device: string; snapshots: SnapshotMeta[] }>(`/api/devices/${id}/snapshots`),
+
+  getSnapshotDiff: (fromId: string, toId: string) =>
+    req<{ device_name: string; from_snapshot: string; to_snapshot: string; diff: string }>(
+      `/api/devices/snapshots/diff/${encodeURIComponent(fromId)}/${encodeURIComponent(toId)}`
+    ),
+
+  rollbackDevice: (
+    deviceId: string,
+    snapshotId: string,
+    payload: { dry_run: boolean; commands?: string[]; save_after?: boolean }
+  ) =>
+    req<{
+      device: string;
+      target_snapshot: string;
+      dry_run: boolean;
+      commands?: string[];
+      executed?: number;
+      has_error?: boolean;
+      message?: string;
+    }>(`/api/devices/${deviceId}/rollback/${encodeURIComponent(snapshotId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getLLMSettings: () => req<LLMSettings>("/api/settings/llm"),
+
+  saveLLMSettings: (payload: {
+    base_url: string;
+    api_key?: string;
+    model: string;
+    temperature: number;
+    max_agent_turns: number;
+    context_limit?: number;
+    auto_approve_config: boolean;
+  }) =>
+    req<LLMSettings & { saved: boolean }>("/api/settings/llm", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  upsertProfile: (payload: {
+    id?: string;
+    name: string;
+    base_url: string;
+    api_key?: string;
+    model: string;
+    temperature: number;
+    max_agent_turns: number;
+    context_limit?: number;
+  }) =>
+    req<LLMSettings & { saved: boolean }>("/api/settings/llm/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  fetchModels: (payload: { base_url: string; api_key?: string; profile_id?: string }) =>
+    req<{ count: number; models: RemoteModelInfo[] }>("/api/settings/llm/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  activateProfile: (profileId: string) =>
+    req<LLMSettings & { activated: string }>(`/api/settings/llm/profiles/${encodeURIComponent(profileId)}/activate`, {
+      method: "POST",
+    }),
+
+  deleteProfile: (profileId: string) =>
+    req<LLMSettings & { deleted: boolean }>(`/api/settings/llm/profiles/${encodeURIComponent(profileId)}`, {
+      method: "DELETE",
+    }),
+};

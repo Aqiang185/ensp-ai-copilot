@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<topo version="1.3.00.100" name="企业二层VLAN隔离实验">
+  <devices>
+    <dev id="dev-lsw1" name="LSW1" model="S3700" com_port="2002" cx="420" cy="180">
+      <slot id="0">
+        <interface index="0" szName="Ethernet0/0/1"/>
+        <interface index="1" szName="Ethernet0/0/2"/>
+        <interface index="2" szName="Ethernet0/0/3"/>
+        <interface index="3" szName="Ethernet0/0/4"/>
+        <interface index="4" szName="Ethernet0/0/5"/>
+      </slot>
+    </dev>
+    <dev id="dev-lsw2" name="LSW2" model="S3700" com_port="2003" cx="680" cy="180">
+      <slot id="0">
+        <interface index="0" szName="Ethernet0/0/1"/>
+        <interface index="1" szName="Ethernet0/0/2"/>
+        <interface index="2" szName="Ethernet0/0/3"/>
+        <interface index="3" szName="Ethernet0/0/4"/>
+        <interface index="4" szName="Ethernet0/0/5"/>
+      </slot>
+    </dev>
+    <dev id="dev-pc1" name="PC1" model="PC" com_port="2000" cx="220" cy="240">
+      <slot id="0"><interface index="0" szName="Ethernet0/0/1"/></slot>
+    </dev>
+    <dev id="dev-pc2" name="PC2" model="PC" com_port="2000" cx="220" cy="400">
+      <slot id="0"><interface index="0" szName="Ethernet0/0/1"/></slot>
+    </dev>
+    <dev id="dev-pc3" name="PC3" model="PC" com_port="2000" cx="420" cy="400">
+      <slot id="0"><interface index="0" szName="Ethernet0/0/1"/></slot>
+    </dev>
+    <dev id="dev-pc4" name="PC4" model="PC" com_port="2000" cx="680" cy="400">
+      <slot id="0"><interface index="0" szName="Ethernet0/0/1"/></slot>
+    </dev>
+    <dev id="dev-pc5" name="PC5" model="PC" com_port="2000" cx="860" cy="340">
+      <slot id="0"><interface index="0" szName="Ethernet0/0/1"/></slot>
+    </dev>
+  </devices>
+  <lines>
+    <line srcDeviceID="dev-pc1" destDeviceID="dev-lsw1">
+      <interfacePair srcIndex="0" destIndex="0" srcName="Ethernet0/0/1" destName="Ethernet0/0/1"/>
+    </line>
+    <line srcDeviceID="dev-pc2" destDeviceID="dev-lsw1">
+      <interfacePair srcIndex="0" destIndex="1" srcName="Ethernet0/0/1" destName="Ethernet0/0/2"/>
+    </line>
+    <line srcDeviceID="dev-pc3" destDeviceID="dev-lsw1">
+      <interfacePair srcIndex="0" destIndex="2" srcName="Ethernet0/0/1" destName="Ethernet0/0/3"/>
+    </line>
+    <line srcDeviceID="dev-lsw1" destDeviceID="dev-lsw2">
+      <interfacePair srcIndex="4" destIndex="4" srcName="Ethernet0/0/5" destName="Ethernet0/0/5"/>
+    </line>
+    <line srcDeviceID="dev-pc4" destDeviceID="dev-lsw2">
+      <interfacePair srcIndex="0" destIndex="0" srcName="Ethernet0/0/1" destName="Ethernet0/0/1"/>
+    </line>
+    <line srcDeviceID="dev-pc5" destDeviceID="dev-lsw2">
+      <interfacePair srcIndex="0" destIndex="1" srcName="Ethernet0/0/1" destName="Ethernet0/0/2"/>
+    </line>
+  </lines>
+  <notes>
+    <note text="一楼" x="420" y="140"/>
+    <note text="二楼" x="680" y="140"/>
+    <note text="IT部 10.1.1.1/24 VLAN 10" x="220" y="270"/>
+    <note text="IT部 10.1.1.2/24 VLAN 10" x="220" y="430"/>
+    <note text="人事部 10.1.1.3/24 VLAN 20" x="420" y="430"/>
+    <note text="市场部 10.1.1.4/24 VLAN 30" x="680" y="430"/>
+    <note text="研发部 10.1.1.5/24 VLAN 40" x="860" y="370"/>
+  </notes>
+</topo>

@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import re
+from typing import Any
+
+from app.core.live_state import collect_live_topology_state
+from app.core.session_pool import SessionPool
+
+
+def parse_vrp_ping(output: str) -> dict[str, Any]:
+    """Parse Huawei VRP ping statistics (loss %, avg RTT ms)."""
+    m_loss = re.search(r"(\d+(?:\.\d+)?)%\s*packet loss", output, re.IGNORECASE)
+    loss = float(m_loss.group(1)) if m_loss else 100.0
+
+    m_rtt = re.search(r"min/avg/max\s*=\s*[\d.]+/([\d.]+)/[\d.]+\s*ms", output, re.IGNORECASE)
+    avg_ms = float(m_rtt.group(1)) if m_rtt else None
+
+    reachable = loss < 100.0
+    return {
+        "reachable": reachable,
+        "loss_pct": loss,
+        "avg_ms": avg_ms,
+    }
+
+
+def _strip_mask(ip_cidr: str) -> str:
+    return ip_cidr.split("/")[0].strip()
+
+
+def _network_key(ip_cidr: str) -> str:
+    try:
+        net = ipaddress.ip_interface(ip_cidr).network
+        return str(net)
+    except Exception:
+        return ip_cidr
+
+
+async def _collect_routing_summary(pool: SessionPool, device_id: str) -> tuple[str, dict[str, Any]]:
+    dev = pool.get_device(device_id)
+    sess = pool.get_session(device_id)
+    if not dev or not sess or not sess.connected:
+        return (dev.name if dev else device_id), {}
+
+    await sess.ensure_user_view(by_ai=False)
+    info: dict[str, Any] = {"ospf_full_peers": 0, "routes_summary": {}}
+
+    # Routing table protocol statistics
+    r_stat = await sess.execute_command(
+        "display ip routing-table statistics", timeout=8.0, by_ai=False, expect_user_view=True
+    )
+    if not r_stat.has_error:
+        for proto in ("Direct", "Static", "RIP", "OSPF", "BGP", "Summary"):
+            m = re.search(rf"^\s*{proto}\s+(\d+)\s+(\d+)", r_stat.raw_output, re.MULTILINE | re.IGNORECASE)
+            if m:
+                info["routes_summary"][proto.lower()] = {
+                    "total": int(m.group(1)),
+                    "active": int(m.group(2)),
+                }
+
+    # OSPF neighbor check
+    r_ospf = await sess.execute_command(
+        "display ospf peer brief", timeout=8.0, by_ai=False, expect_user_view=True
+    )
+    if not r_ospf.has_error:
+        full_count = len(re.findall(r"\bFull\b", r_ospf.raw_output, re.IGNORECASE))
+        info["ospf_full_peers"] = full_count
+
+    return dev.name, info
+
+
+async def run_full_network_audit(pool: SessionPool) -> dict[str, Any]:
+    """
+    Execute a comprehensive automated network acceptance check:
+      1) Live link & interface health (cross-checking topology links vs UP/DOWN status)
+      2) Routing table & OSPF/RIP protocol summary
+      3) Pairwise L3 gateway/interface ping reachability matrix (ping -a src_ip dst_ip)
+    """
+    live = await collect_live_topology_state(pool)
+    live_devs: dict[str, Any] = live.get("devices", {})
+    connected = [d for d in pool.list_devices() if d.connected and d.cli_capable]
+
+    # 1. Link health check against .topo links
+    link_checks: list[dict[str, Any]] = []
+    for lk in pool.topology.links:
+        s_if = live_devs.get(lk.src_device, {}).get("interfaces", {}).get(lk.src_interface)
+        t_if = live_devs.get(lk.dst_device, {}).get("interfaces", {}).get(lk.dst_interface)
+        if not s_if and not t_if:
+            continue
+        s_ok = (s_if.get("phy") == "up" and s_if.get("proto") == "up") if s_if else True
+        t_ok = (t_if.get("phy") == "up" and t_if.get("proto") == "up") if t_if else True
+        status = "up" if (s_ok and t_ok) else "down"
+        link_checks.append(
+            {
+                "src_device": lk.src_device,
+                "src_interface": lk.src_interface,
+                "src_status": f"{s_if.get('phy', '-')}/{s_if.get('proto', '-')}" if s_if else "n/a",
+                "dst_device": lk.dst_device,
+                "dst_interface": lk.dst_interface,
+                "dst_status": f"{t_if.get('phy', '-')}/{t_if.get('proto', '-')}" if t_if else "n/a",
+                "ok": status == "up",
+            }
+        )
+
+    # 2. Routing summary concurrently
+    rt_results = await asyncio.gather(
+        *[_collect_routing_summary(pool, d.id) for d in connected],
+        return_exceptions=True,
+    )
+    routing_by_dev: dict[str, Any] = {}
+    for item in rt_results:
+        if isinstance(item, tuple):
+            routing_by_dev[item[0]] = item[1]
+
+    # 3. Build representative L3 endpoints (one per device+subnet, preferring Vlanif & active physical IPs)
+    l3_endpoints: list[dict[str, str]] = []
+    seen_device_net: set[tuple[str, str]] = set()
+    for dev in connected:
+        st = live_devs.get(dev.name, {})
+        for if_name, if_st in st.get("interfaces", {}).items():
+            ip_cidr = (if_st.get("ip") or "").strip()
+            if not ip_cidr or if_name.lower().startswith(("meth", "null", "loopback")):
+                continue
+            if if_st.get("phy") == "down":
+                continue
+            ip_plain = _strip_mask(ip_cidr)
+            net_k = _network_key(ip_cidr)
+            if (dev.name, net_k) in seen_device_net:
+                continue
+            seen_device_net.add((dev.name, net_k))
+            l3_endpoints.append(
+                {
+                    "device_id": dev.id,
+                    "device": dev.name,
+                    "interface": if_name,
+                    "ip": ip_plain,
+                    "cidr": ip_cidr,
+                    "subnet": net_k,
+                }
+            )
+
+    # Select cross-device pairs across distinct endpoints (capped at 18 pairs for fast execution)
+    pairs: list[tuple[dict[str, str], dict[str, str]]] = []
+    seen_pair_keys: set[tuple[str, str]] = set()
+    for i, src in enumerate(l3_endpoints):
+        for j, dst in enumerate(l3_endpoints):
+            if i >= j or src["device"] == dst["device"]:
+                continue
+            pk = (src["ip"], dst["ip"])
+            if pk in seen_pair_keys:
+                continue
+            seen_pair_keys.add(pk)
+            pairs.append((src, dst))
+            if len(pairs) >= 18:
+                break
+        if len(pairs) >= 18:
+            break
+
+    # Execute pings grouped per source device concurrently (sequential within each device lock)
+    ping_matrix: list[dict[str, Any]] = []
+
+    async def _run_ping_pair(src: dict[str, str], dst: dict[str, str]) -> dict[str, Any]:
+        sess = pool.get_session(src["device_id"])
+        if not sess or not sess.connected:
+            return {
+                "src_device": src["device"],
+                "src_ip": src["ip"],
+                "src_interface": src["interface"],
+                "dst_device": dst["device"],
+                "dst_ip": dst["ip"],
+                "dst_interface": dst["interface"],
+                "reachable": False,
+                "loss_pct": 100.0,
+                "avg_ms": None,
+            }
+        cmd = f"ping -a {src['ip']} -c 2 -t 800 {dst['ip']}"
+        res = await sess.execute_command(cmd, timeout=12.0, by_ai=False, expect_user_view=True)
+        parsed = parse_vrp_ping(res.raw_output)
+        return {
+            "src_device": src["device"],
+            "src_ip": src["ip"],
+            "src_interface": src["interface"],
+            "dst_device": dst["device"],
+            "dst_ip": dst["ip"],
+            "dst_interface": dst["interface"],
+            **parsed,
+        }
+
+    if pairs:
+        ping_res = await asyncio.gather(*[_run_ping_pair(s, d) for s, d in pairs], return_exceptions=True)
+        for item in ping_res:
+            if isinstance(item, dict):
+                ping_matrix.append(item)
+
+    # 4. Aggregate acceptance score & issues
+    issues: list[str] = []
+    down_links = [lk for lk in link_checks if not lk["ok"]]
+    for lk in down_links:
+        issues.append(
+            f"链路异常: {lk['src_device']}({lk['src_interface']} {lk['src_status']}) ↔ "
+            f"{lk['dst_device']}({lk['dst_interface']} {lk['dst_status']})"
+        )
+
+    failed_pings = [pm for pm in ping_matrix if not pm["reachable"]]
+    for pm in failed_pings:
+        issues.append(
+            f"连通失败: {pm['src_device']}({pm['src_ip']}) 无法 ping 通 {pm['dst_device']}({pm['dst_ip']})"
+        )
+
+    if not l3_endpoints and connected:
+        issues.append("尚未检测到任何已配置 IP 地址的三层接口（请先配置路由器接口或交换机 Vlanif IP）")
+
+    total_checks = len(link_checks) + len(ping_matrix)
+    passed_checks = (len(link_checks) - len(down_links)) + (len(ping_matrix) - len(failed_pings))
+    score = round((passed_checks / total_checks) * 100) if total_checks > 0 else 0
+
+    return {
+        "topo_name": pool.topology.topo_name,
+        "connected_devices": len(connected),
+        "l3_endpoint_count": len(l3_endpoints),
+        "score": score,
+        "total_checks": total_checks,
+        "passed_checks": passed_checks,
+        "link_checks": link_checks,
+        "ping_matrix": ping_matrix,
+        "routing": routing_by_dev,
+        "issues": issues,
+        "live_state": live,
+    }
