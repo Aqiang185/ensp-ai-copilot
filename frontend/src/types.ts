@@ -102,6 +102,28 @@ export interface RemoteModelInfo {
   owned_by?: string;
 }
 
+export interface AppInfo {
+  name: string;
+  version: string;
+  author: string;
+  github_repo: string;
+  github_url: string;
+  releases_url: string;
+}
+
+export interface UpdateCheckResult {
+  checked: boolean;
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  download_url: string;
+  published_at: string;
+  error: string | null;
+}
+
 export interface SnapshotMeta {
   id: string;
   device_id: string;

@@ -1,11 +1,22 @@
 from __future__ import annotations
 
+import re
 import uuid
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.config import LLMProfile, LLMSettings, load_llm_settings, save_llm_settings
+from app.config import (
+    APP_AUTHOR,
+    APP_GITHUB_REPO,
+    APP_GITHUB_URL,
+    APP_RELEASES_URL,
+    APP_VERSION,
+    LLMProfile,
+    LLMSettings,
+    load_llm_settings,
+    save_llm_settings,
+)
 from app.core.agent import _infer_context_limit
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -238,3 +249,108 @@ async def fetch_remote_models(payload: FetchModelsRequest):
 
     models.sort(key=lambda m: m["id"].lower())
     return {"count": len(models), "models": models}
+
+
+def _parse_semver(ver: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", (ver or "").strip())
+    if not nums:
+        return (0, 0, 0)
+    parts = [int(x) for x in nums[:4]]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+@router.get("/app-info")
+async def get_app_info():
+    return {
+        "name": "eNSP AI Copilot",
+        "version": APP_VERSION,
+        "author": APP_AUTHOR,
+        "github_repo": APP_GITHUB_REPO,
+        "github_url": APP_GITHUB_URL,
+        "releases_url": APP_RELEASES_URL,
+    }
+
+
+@router.get("/check-update")
+async def check_github_update():
+    """Check GitHub Releases for a newer version with redirect fallback when API is rate-limited."""
+    api_url = f"https://api.github.com/repos/{APP_GITHUB_REPO}/releases/latest"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"eNSP-AI-Copilot/{APP_VERSION}",
+    }
+
+    latest_tag = ""
+    release_name = ""
+    release_notes = ""
+    release_url = APP_RELEASES_URL
+    download_url = ""
+    published_at = ""
+    err_msg: str | None = None
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            resp = await client.get(api_url, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                latest_tag = str(data.get("tag_name") or "").strip()
+                release_name = str(data.get("name") or latest_tag).strip()
+                release_notes = str(data.get("body") or "").strip()
+                release_url = str(data.get("html_url") or APP_RELEASES_URL)
+                published_at = str(data.get("published_at") or "")
+                assets = data.get("assets") or []
+                for asset in assets:
+                    if isinstance(asset, dict) and str(asset.get("name", "")).lower().endswith((".zip", ".exe")):
+                        download_url = str(asset.get("browser_download_url") or "")
+                        break
+            else:
+                err_msg = f"GitHub API HTTP {resp.status_code}"
+    except Exception as exc:
+        err_msg = str(exc)
+
+    # Fallback: follow /releases/latest redirect header (never subject to GitHub REST API rate limit)
+    if not latest_tag:
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+                r_web = await client.get(f"{APP_RELEASES_URL}/latest", headers={"User-Agent": headers["User-Agent"]})
+                loc = r_web.headers.get("location", "")
+                m = re.search(r"/releases/tag/([^/?#]+)", loc)
+                if m:
+                    latest_tag = m.group(1)
+                    release_name = latest_tag
+                    release_url = f"{APP_RELEASES_URL}/tag/{latest_tag}"
+                    err_msg = None
+        except Exception as exc:
+            if not err_msg:
+                err_msg = str(exc)
+
+    if not latest_tag:
+        return {
+            "checked": False,
+            "current_version": APP_VERSION,
+            "latest_version": APP_VERSION,
+            "has_update": False,
+            "release_name": "",
+            "release_notes": "",
+            "release_url": APP_RELEASES_URL,
+            "download_url": "",
+            "published_at": "",
+            "error": err_msg or "无法连接到 GitHub 检查更新",
+        }
+
+    latest_clean = latest_tag.lstrip("vV")
+    has_update = _parse_semver(latest_clean) > _parse_semver(APP_VERSION)
+    return {
+        "checked": True,
+        "current_version": APP_VERSION,
+        "latest_version": latest_clean,
+        "has_update": has_update,
+        "release_name": release_name,
+        "release_notes": release_notes,
+        "release_url": release_url,
+        "download_url": download_url or release_url,
+        "published_at": published_at,
+        "error": None,
+    }

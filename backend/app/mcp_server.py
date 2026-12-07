@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from app.config import APP_VERSION
 from app.core.audit_matrix import run_full_network_audit
 from app.core.live_state import collect_live_topology_state
 from app.core.safety import (
@@ -403,7 +404,7 @@ class EnspMcpServer:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "ensp-ai-copilot", "version": "0.4.0"},
+                    "serverInfo": {"name": "ensp-ai-copilot", "version": APP_VERSION},
                 },
             }
 

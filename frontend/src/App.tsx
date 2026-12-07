@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, wsUrl } from "./api";
 import type {
+  AppInfo,
   ApprovalRequest,
   CanvasNote,
   ChatMessage,
@@ -10,11 +11,12 @@ import type {
   LLMSettings,
   SavedProject,
   TokenTelemetry,
+  UpdateCheckResult,
 } from "./types";
 import { DeviceSidebar } from "./components/DeviceSidebar";
 import { CenterViewMode, TerminalPane } from "./components/TerminalPane";
 import { AiAssistant } from "./components/AiAssistant";
-import { AddDeviceModal, AuditModal, PortScanModal, SettingsModal, SnapshotModal } from "./components/Modals";
+import { AboutUpdateModal, AddDeviceModal, AuditModal, PortScanModal, SettingsModal, SnapshotModal } from "./components/Modals";
 
 export default function App() {
   const [topoName, setTopoName] = useState<string>("");
@@ -43,7 +45,11 @@ export default function App() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [portScanOpen, setPortScanOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [snapshotDevice, setSnapshotDevice] = useState<DeviceInfo | null>(null);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   // Resizable column widths (persisted to localStorage)
   const [leftWidth, setLeftWidth] = useState<number>(() => {
@@ -171,13 +177,40 @@ export default function App() {
     }
   }, []);
 
+  const runUpdateCheck = useCallback(
+    async (silent = false) => {
+      setCheckingUpdate(true);
+      try {
+        const res = await api.checkUpdate();
+        setUpdateInfo(res);
+        if (res.has_update) {
+          notify(`发现新版本 v${res.latest_version}，可在左下角查看并下载`);
+        } else if (!silent) {
+          notify(res.checked ? `当前已是最新版本 (v${res.current_version})` : `检查更新失败: ${res.error || "网络异常"}`);
+        }
+      } catch (e) {
+        if (!silent) {
+          notify(`检查更新失败: ${(e as Error).message}`);
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [notify]
+  );
+
   useEffect(() => {
     refreshTopology();
     api.getLLMSettings().then((s) => {
       setLlmSettings(s);
       setAutoApprove(s.auto_approve_config);
     }).catch(() => {});
-  }, [refreshTopology]);
+    api.getAppInfo().then((info) => setAppInfo(info)).catch(() => {});
+    const timer = setTimeout(() => {
+      runUpdateCheck(true);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [refreshTopology, runUpdateCheck]);
 
   // Periodically refresh device status while running AI
   useEffect(() => {
@@ -598,12 +631,21 @@ export default function App() {
         devices={devices}
         selectedId={selectedId}
         loadingAction={loadingAction}
+        appInfo={appInfo}
+        updateInfo={updateInfo}
+        checkingUpdate={checkingUpdate}
         onSelect={setSelectedId}
         onSwitchProject={handleSwitchProject}
         onDeleteProject={handleDeleteProject}
         onUploadTopo={handleUploadTopo}
         onOpenAddModal={() => setAddModalOpen(true)}
         onOpenPortScan={() => setPortScanOpen(true)}
+        onOpenAboutUpdate={() => {
+          setAboutOpen(true);
+          if (!updateInfo && !checkingUpdate) {
+            runUpdateCheck(true);
+          }
+        }}
         onConnectAll={handleConnectAll}
         onToggleConnect={handleToggleConnect}
         onDelete={handleDeleteDevice}
@@ -740,6 +782,15 @@ export default function App() {
           setPrefillPrompt({ id: Date.now(), text: prompt });
           notify("已将验收异常填入 AI 输入框，确认后可发送排障");
         }}
+      />
+
+      <AboutUpdateModal
+        open={aboutOpen}
+        appInfo={appInfo}
+        updateInfo={updateInfo}
+        checking={checkingUpdate}
+        onCheckUpdate={() => runUpdateCheck(false)}
+        onClose={() => setAboutOpen(false)}
       />
     </div>
   );

@@ -119,6 +119,18 @@ def test_extract_model_context_limit():
 
 
 @pytest.mark.asyncio
+async def test_app_info_and_semver_parser():
+    from app.api.routes_settings import _parse_semver, get_app_info
+
+    info = await get_app_info()
+    assert info["author"] == "阿强"
+    assert info["github_url"] == "https://github.com/Aqiang185/ensp-ai-copilot"
+    assert _parse_semver("v0.4.2") > _parse_semver("0.4.1")
+    assert _parse_semver("v1.0.0") > _parse_semver("v0.9.9")
+    assert _parse_semver("0.4.2") == _parse_semver("v0.4.2")
+
+
+@pytest.mark.asyncio
 async def test_mcp_server_jsonrpc_handshake():
     srv = EnspMcpServer()
     init_resp = await srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})

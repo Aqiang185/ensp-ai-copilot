@@ -7,6 +7,12 @@ import uuid
 from pathlib import Path
 from pydantic import BaseModel, Field
 
+APP_VERSION = "0.4.2"
+APP_AUTHOR = "阿强"
+APP_GITHUB_REPO = "Aqiang185/ensp-ai-copilot"
+APP_GITHUB_URL = f"https://github.com/{APP_GITHUB_REPO}"
+APP_RELEASES_URL = f"{APP_GITHUB_URL}/releases"
+
 IS_FROZEN = getattr(sys, "frozen", False)
 
 if IS_FROZEN:

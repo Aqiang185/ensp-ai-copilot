@@ -1,4 +1,5 @@
 import type {
+  AppInfo,
   CanvasNote,
   DeviceInfo,
   DeviceRole,
@@ -11,6 +12,7 @@ import type {
   SavedProject,
   SnapshotMeta,
   TopologyData,
+  UpdateCheckResult,
 } from "./types";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -190,4 +192,8 @@ export const api = {
     req<LLMSettings & { deleted: boolean }>(`/api/settings/llm/profiles/${encodeURIComponent(profileId)}`, {
       method: "DELETE",
     }),
+
+  getAppInfo: () => req<AppInfo>("/api/settings/app-info"),
+
+  checkUpdate: () => req<UpdateCheckResult>("/api/settings/check-update"),
 };

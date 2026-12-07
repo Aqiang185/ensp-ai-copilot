@@ -3,8 +3,12 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-green.svg)](backend/pyproject.toml)
 [![React](https://img.shields.io/badge/Frontend-React_19_+_TypeScript-61dafb.svg)](frontend/package.json)
+[![Author](https://img.shields.io/badge/作者-阿强-orange.svg)](https://github.com/Aqiang185/ensp-ai-copilot)
 
-基于 **Python (FastAPI + asyncio Telnet)** + **React (`xterm.js`)** 打造的华为 **eNSP 接入 AI 大模型自动化配置与排障工作台**，同时提供绿色单文件 Windows 桌面程序与标准 MCP Server 模式。
+- **项目地址**：https://github.com/Aqiang185/ensp-ai-copilot
+- **作者**：阿强
+
+基于 **Python (FastAPI + asyncio Telnet)** + **React (`xterm.js`)** 打造的华为 **eNSP 接入 AI 大模型自动化配置与排障工作台**，同时提供绿色单文件 Windows 桌面程序、内置 GitHub 自动更新检测与标准 MCP Server 模式。
 
 ## 界面预览
 
@@ -105,6 +109,8 @@ cd backend
 - 所有大模型 API Key、历史对话和设备快照均仅保存在本地 `data/` 目录中（已加入 `.gitignore`，不会上传到仓库）。
 - 工具仅连接本机回环地址 `127.0.0.1` 的 eNSP Console 端口，且默认拦截高危破坏性命令并保留配置回滚快照。
 
-## 开源协议
+## 开源协议与作者
 
-本项目基于 [Apache License 2.0](LICENSE) 开源。
+- **作者**：阿强
+- **GitHub 仓库**：https://github.com/Aqiang185/ensp-ai-copilot
+- **开源协议**：本项目基于 [Apache License 2.0](LICENSE) 开源。

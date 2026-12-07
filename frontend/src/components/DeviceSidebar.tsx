@@ -12,8 +12,10 @@ import {
   Wifi,
   Radar,
   FolderGit2,
+  ArrowUpCircle,
+  ExternalLink,
 } from "lucide-react";
-import type { DeviceInfo, SavedProject } from "../types";
+import type { AppInfo, DeviceInfo, SavedProject, UpdateCheckResult } from "../types";
 
 interface Props {
   width: number;
@@ -22,12 +24,16 @@ interface Props {
   devices: DeviceInfo[];
   selectedId: string | null;
   loadingAction: string | null;
+  appInfo: AppInfo | null;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
   onSelect: (id: string) => void;
   onSwitchProject: (slug: string) => void;
   onDeleteProject: (slug: string) => void;
   onUploadTopo: (file: File) => void;
   onOpenAddModal: () => void;
   onOpenPortScan: () => void;
+  onOpenAboutUpdate: () => void;
   onConnectAll: () => void;
   onToggleConnect: (dev: DeviceInfo) => void;
   onDelete: (dev: DeviceInfo) => void;
@@ -56,12 +62,16 @@ export const DeviceSidebar: React.FC<Props> = ({
   devices,
   selectedId,
   loadingAction,
+  appInfo,
+  updateInfo,
+  checkingUpdate,
   onSelect,
   onSwitchProject,
   onDeleteProject,
   onUploadTopo,
   onOpenAddModal,
   onOpenPortScan,
+  onOpenAboutUpdate,
   onConnectAll,
   onToggleConnect,
   onDelete,
@@ -296,6 +306,48 @@ export const DeviceSidebar: React.FC<Props> = ({
             )}
           </>
         )}
+      </div>
+
+      {/* Footer: Author, GitHub Link & Update Check */}
+      <div className="px-2.5 py-2 border-t border-slate-800 bg-[#101727] shrink-0 space-y-1.5 text-[11px]">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0 text-slate-400">
+            <span className="font-mono text-slate-300">v{appInfo?.version || "0.4.2"}</span>
+            <span className="text-slate-600">·</span>
+            <span className="truncate">作者：{appInfo?.author || "阿强"}</span>
+          </div>
+          <a
+            href={appInfo?.github_url || "https://github.com/Aqiang185/ensp-ai-copilot"}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 flex items-center gap-1 text-slate-400 hover:text-sky-300 transition"
+            title={appInfo?.github_url || "https://github.com/Aqiang185/ensp-ai-copilot"}
+          >
+            <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.438 9.8 8.205 11.387.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.295 24 17.795 24 12.5 24 5.87 18.627.5 12 .5z" />
+            </svg>
+            <span>GitHub</span>
+            <ExternalLink className="w-2.5 h-2.5" />
+          </a>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenAboutUpdate}
+          className={`w-full py-1 px-2 rounded border text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            updateInfo?.has_update
+              ? "bg-emerald-600/25 hover:bg-emerald-600/35 border-emerald-500/50 text-emerald-300 font-medium"
+              : "bg-slate-800/80 hover:bg-slate-700/80 border-slate-700/80 text-slate-300"
+          }`}
+          title="查看项目信息并检查 GitHub 最新版本"
+        >
+          <ArrowUpCircle className={`w-3.5 h-3.5 ${updateInfo?.has_update ? "text-emerald-400" : "text-sky-400"}`} />
+          {checkingUpdate
+            ? "正在检查更新..."
+            : updateInfo?.has_update
+            ? `发现新版本 v${updateInfo.latest_version}`
+            : "检查更新 / 关于"}
+        </button>
       </div>
     </aside>
   );

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { X, Save, Plus, GitCompare, Trash2, RotateCcw, Radar, Check, Loader2, ClipboardCheck, AlertTriangle, CheckCircle2, XCircle, Wrench, RefreshCw, Search, ChevronDown } from "lucide-react";
-import type { DeviceInfo, DeviceRole, LLMSettings, NetworkAuditReport, PortScanResult, RemoteModelInfo, SnapshotMeta } from "../types";
+import { X, Save, Plus, GitCompare, Trash2, RotateCcw, Radar, Check, Loader2, ClipboardCheck, AlertTriangle, CheckCircle2, XCircle, Wrench, RefreshCw, Search, ChevronDown, ExternalLink, Download, ArrowUpCircle } from "lucide-react";
+import type { AppInfo, DeviceInfo, DeviceRole, LLMSettings, NetworkAuditReport, PortScanResult, RemoteModelInfo, SnapshotMeta, UpdateCheckResult } from "../types";
 import { api } from "../api";
 
 /* ---------- Multi-Profile LLM Settings Modal ---------- */
@@ -1204,6 +1204,169 @@ export const AuditModal: React.FC<{
           >
             重新执行验收
           </button>
+          <button
+            onClick={onClose}
+            className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- About & GitHub Update Check Modal ---------- */
+export const AboutUpdateModal: React.FC<{
+  open: boolean;
+  appInfo: AppInfo | null;
+  updateInfo: UpdateCheckResult | null;
+  checking: boolean;
+  onCheckUpdate: () => void;
+  onClose: () => void;
+}> = ({ open, appInfo, updateInfo, checking, onCheckUpdate, onClose }) => {
+  if (!open) return null;
+
+  const version = appInfo?.version || updateInfo?.current_version || "0.4.2";
+  const author = appInfo?.author || "阿强";
+  const githubUrl = appInfo?.github_url || "https://github.com/Aqiang185/ensp-ai-copilot";
+  const releasesUrl = appInfo?.releases_url || `${githubUrl}/releases`;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ArrowUpCircle className="w-4 h-4 text-sky-400" />
+            <h3 className="text-sm font-semibold text-slate-100">关于与版本更新</h3>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3.5 text-xs">
+          {/* App Identity Card */}
+          <div className="rounded-lg bg-[#0d1526] border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm font-semibold text-slate-100">eNSP AI Copilot</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">华为 eNSP 网络自动化配置与排障工作台</div>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-blue-600/20 border border-blue-500/40 text-blue-300 font-mono text-[11px]">
+                v{version}
+              </span>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800/90 flex items-center justify-between text-[11.5px]">
+              <span className="text-slate-400">
+                作者：<span className="text-slate-100 font-medium">{author}</span>
+                <span className="text-slate-600 mx-1.5">·</span>
+                <span className="text-slate-400">Apache-2.0</span>
+              </span>
+              <a
+                href={githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-400 hover:text-sky-300 flex items-center gap-1 transition"
+              >
+                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.438 9.8 8.205 11.387.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.295 24 17.795 24 12.5 24 5.87 18.627.5 12 .5z" />
+                </svg>
+                <span>GitHub 主页</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <div className="text-[11px] font-mono text-slate-500 break-all">{githubUrl}</div>
+          </div>
+
+          {/* Update Check Status */}
+          <div className="rounded-lg bg-[#0d1526] border border-slate-800 p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300 font-medium">版本更新检测</span>
+              <button
+                type="button"
+                onClick={onCheckUpdate}
+                disabled={checking}
+                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+              >
+                {checking ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                <span>{checking ? "检测中..." : "立即检查"}</span>
+              </button>
+            </div>
+
+            {checking ? (
+              <div className="py-3 flex items-center justify-center gap-2 text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                正在连接 GitHub Releases 检查最新版本...
+              </div>
+            ) : !updateInfo ? (
+              <div className="text-slate-400">点击上方「立即检查」从 GitHub 获取最新版本信息。</div>
+            ) : !updateInfo.checked ? (
+              <div className="rounded-md bg-amber-950/35 border border-amber-600/40 px-2.5 py-2 text-amber-300 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <div>检查更新失败：{updateInfo.error || "网络连接异常"}</div>
+                  <a
+                    href={releasesUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 underline"
+                  >
+                    手动前往 GitHub Releases 查看
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            ) : updateInfo.has_update ? (
+              <div className="space-y-2.5">
+                <div className="rounded-md bg-emerald-950/40 border border-emerald-500/45 px-2.5 py-2 text-emerald-200 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-emerald-300">
+                      发现新版本 v{updateInfo.latest_version}
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5">
+                      当前版本 v{updateInfo.current_version} → 最新版本 v{updateInfo.latest_version}
+                    </div>
+                  </div>
+                  <a
+                    href={updateInfo.download_url || updateInfo.release_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium flex items-center gap-1 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    前往下载
+                  </a>
+                </div>
+                {updateInfo.release_notes && (
+                  <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-slate-950/80 border border-slate-800 p-2.5 text-[11px] text-slate-300 font-sans leading-relaxed">
+                    {updateInfo.release_notes}
+                  </pre>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-md bg-emerald-950/25 border border-emerald-700/40 px-2.5 py-2 text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  当前已是最新版本（<span className="font-mono">v{updateInfo.current_version}</span>，线上最新{" "}
+                  <span className="font-mono">v{updateInfo.latest_version}</span>）
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-700 flex items-center justify-between">
+          <a
+            href={releasesUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1 transition"
+          >
+            查看全部历史版本
+            <ExternalLink className="w-3 h-3" />
+          </a>
           <button
             onClick={onClose}
             className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
