@@ -30,7 +30,35 @@
   - 7 套常用实验提示词模板、简单/深度模式、可编辑命令审批、高危命令拦截、快照 Diff 与一键回滚；
   - 多模型方案管理，支持 **一键获取模型列表**（`/models`）与 **自定义上下文限制（Tokens）**；
   - 支持 `Ctrl+V` 截图粘贴、实时 Token 监控与上下文一键压缩、Markdown 实验报告导出。
-- **标准 MCP Server 模式**：通过 `eNSP-AI-Copilot.exe --mcp` 直接接入 Antigravity / Cursor / Claude Desktop。
+- **标准 MCP Server 模式**：通过 `eNSP-AI-Copilot.exe --mcp` 暴露 **13 个标准 MCP 工具**（含全网验收矩阵与配置快照回滚），可直接接入 Antigravity / Cursor / Claude Desktop。
+
+## MCP Server 接入（无须单独配置 API Key）
+
+`eNSP-AI-Copilot.exe` 内置零依赖的 **JSON-RPC 2.0 (`stdio`) MCP Server**，可直接挂载到 **Antigravity、Cursor、Claude Desktop** 等支持 MCP 的 AI 客户端中，直接复用客户端自带大模型对话操控本机 eNSP 设备。
+
+### 客户端配置示例（`mcp_config.json`）
+
+```json
+{
+  "mcpServers": {
+    "ensp-copilot": {
+      "command": "C:\\path\\to\\eNSP-AI-Copilot.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+### 已内置 13 个 MCP 工具
+
+| 分类 | 工具列表 | 说明 |
+| --- | --- | --- |
+| **拓扑与连接** | `ensp_load_topology` · `ensp_scan_ports` · `ensp_connect_all` · `ensp_get_topology` | 加载 `.topo`、扫描本机 `2000–2050` Console 端口、批量连接设备、读取连线与画布要求 |
+| **配置与诊断** | `ensp_get_all_configs` · `ensp_run_display` · `ensp_apply_commands` · `ensp_save_config` | 并发采集配置、只读 `display/ping/tracert`、顺序下发配置（自动快照+高危拦截）、安全 `save` |
+| **状态与验收** | `ensp_refresh_live_state` · `ensp_run_audit` | 抓取全网 UP/DOWN、IP、VLAN、STP 状态；执行 **全网连通性自动验收矩阵**（链路 + 路由 + `ping -a`） |
+| **快照与回滚** | `ensp_list_snapshots` · `ensp_diff_snapshots` · `ensp_rollback_snapshot` | 查询设备快照、查看 unified diff、一键回滚（默认 `dry_run=true` 先预览最小 VRP 回滚命令） |
+
+> 完整配置（含源码 Python 接入方式）见 [docs/MCP_USAGE.md](docs/MCP_USAGE.md)。注意 MCP 模式与 Web 工作台/eNSP CLI 窗口共用本地 Console 串口，同一时间建议只用一种方式连接设备。
 
 ## 文档导航
 
