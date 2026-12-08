@@ -27,13 +27,15 @@
 ## 核心能力
 
 - **`.topo` 拓扑深度解析**：支持华为 eNSP 1.3 XML 格式，自动提取设备、端口连线、Console 端口、画布实验要求与 PC IP/DHCP 配置，自动消歧重名设备。
-- **交互式「活」拓扑与全网验收**：支持分屏/全屏拓扑/全屏终端切换、四区域自由拖拽缩放；一键 **「刷新现网」** 叠加接口 UP/DOWN、IP、VLAN 及 STP 根桥/阻塞端口状态；一键 **「全网验收」** 执行链路健康对账、路由表核查与跨设备 `ping -a` 交叉互测矩阵。
-- **华为 VRP Telnet 状态机**：支持 S3700 / S5700 / AR2240 / USG6000V（含防火墙自动登录），自动处理分页、syslog 日志干扰、`save` 交互确认、逐条报错检测与并发配置采集。
-- **双模式 AI Agent 与多项目管理**：
-  - 按拓扑隔离的多项目历史与配置快照；
-  - 7 套常用实验提示词模板、简单/深度模式、可编辑命令审批、高危命令拦截、快照 Diff 与一键回滚；
-  - 多模型方案管理，支持 **一键获取模型列表**（`/models`）与 **自定义上下文限制（Tokens）**；
-  - 支持 `Ctrl+V` 截图粘贴、实时 Token 监控与上下文一键压缩、Markdown 实验报告导出。
+- **交互式「活」拓扑与右键快捷诊断**：支持分屏/全屏拓扑/全屏终端切换、四区域自由拖拽缩放；一键 **「刷新现网」** 叠加接口 UP/DOWN、IP、VLAN 及 STP 根桥/阻塞端口状态；**右键任意设备节点**即可在终端快捷执行 `display ip interface brief` / `vlan` / `stp` / `routing-table` / `ospf` / `bgp` / `vrrp` 诊断。
+- **全网连通性自动验收矩阵**：一键核查拓扑物理链路、路由表与 OSPF / **BGP** / **VRRP** 协议状态，自动执行跨设备三层接口（支持勾选 **包含 LoopBack** 与填入 **自定义必测 IP**）`ping -a` 交叉互测，异常项可一键转交 AI 排障。
+- **0 Token 全网批量运维**：支持 **「全网保存」**（并发安全 `save` 全部在线设备）、**「导出 `.cfg` 包」**（并发采集全部纯净配置打包 ZIP 下载）与本机 `2000–2050` 端口扫描校准。
+- **高稳定华为 VRP Telnet 状态机（防假死自愈）**：支持 S3700 / S5700 / AR2240 / USG6000V（含防火墙自动登录），自动处理分页、syslog 日志干扰与 `save` 确认；内置 **Telnet NOP 后台无感保活**、**命令前自动探活与半开假死透明自愈重连**、**4 路错峰并发全连**与终端一键唤醒，彻底告别多设备/长闲置卡死。
+- **多会话 AI Agent 与个性化工作流**：
+  - **多 AI 会话窗口**：同一拓扑下支持新建多个独立上下文标签页，首问自动命名、双击行内改名，并按拓扑项目隔离持久化历史与配置快照（均支持自由删除最后一项）；
+  - **模板与提示词自由定制**：内置 7 套实验模板并支持 **自定义模板增删改**（`data/templates.json`）、**自定义 System Prompt 与一键恢复默认**、多模型方案切换（支持 **一键获取 `/models` 模型列表** 与 **自定义上下文限制**）；
+  - **安全护栏与报告工具**：简单/深度双模式、可编辑命令审批、高危命令拦截、配置快照 Diff 与一键回滚、AI 命令卡片 **一键复制纯净 VRP 脚本**、`Ctrl+V` 截图粘贴、实时 Token 监控与上下文一键压缩、Markdown 实验报告导出；
+  - **新手引导与自动更新**：首次启动自动弹出初始化配置引导（支持 GitHub 云端 `remote_config.json` 热更新），左下角常驻版本信息与 **GitHub Releases 自动更新检测**。
 - **标准 MCP Server 模式**：通过 `eNSP-AI-Copilot.exe --mcp` 暴露 **13 个标准 MCP 工具**（含全网验收矩阵与配置快照回滚），可直接接入 Antigravity / Cursor / Claude Desktop。
 
 ## MCP Server 接入（无须单独配置 API Key）
@@ -59,7 +61,7 @@
 | --- | --- | --- |
 | **拓扑与连接** | `ensp_load_topology` · `ensp_scan_ports` · `ensp_connect_all` · `ensp_get_topology` | 加载 `.topo`、扫描本机 `2000–2050` Console 端口、批量连接设备、读取连线与画布要求 |
 | **配置与诊断** | `ensp_get_all_configs` · `ensp_run_display` · `ensp_apply_commands` · `ensp_save_config` | 并发采集配置、只读 `display/ping/tracert`、顺序下发配置（自动快照+高危拦截）、安全 `save` |
-| **状态与验收** | `ensp_refresh_live_state` · `ensp_run_audit` | 抓取全网 UP/DOWN、IP、VLAN、STP 状态；执行 **全网连通性自动验收矩阵**（链路 + 路由 + `ping -a`） |
+| **状态与验收** | `ensp_refresh_live_state` · `ensp_run_audit` | 抓取全网 UP/DOWN、IP、VLAN、STP 状态；执行 **全网验收矩阵**（链路 + OSPF/BGP/VRRP + 可选 LoopBack/自定义 IP `ping -a`） |
 | **快照与回滚** | `ensp_list_snapshots` · `ensp_diff_snapshots` · `ensp_rollback_snapshot` | 查询设备快照、查看 unified diff、一键回滚（默认 `dry_run=true` 先预览最小 VRP 回滚命令） |
 
 > 完整配置（含源码 Python 接入方式）见 [docs/MCP_USAGE.md](docs/MCP_USAGE.md)。注意 MCP 模式与 Web 工作台/eNSP CLI 窗口共用本地 Console 串口，同一时间建议只用一种方式连接设备。
