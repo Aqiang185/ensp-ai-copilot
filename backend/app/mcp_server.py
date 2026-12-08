@@ -98,15 +98,25 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ensp_run_audit",
-        "description": "执行全网连通性自动验收矩阵：核查拓扑物理链路 UP/DOWN、路由表与 OSPF 邻居摘要，并并发执行跨设备三层接口 ping -a 交叉互测，输出验收得分与异常清单。",
+        "description": "执行全网连通性自动验收矩阵：核查拓扑物理链路 UP/DOWN、路由表/OSPF/BGP/VRRP 摘要，并并发执行跨设备三层接口（可选含 LoopBack 及自定义目标 IP）ping -a 交叉互测，输出验收得分与异常清单。",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "include_loopback": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "是否将 LoopBack 环回接口纳入跨设备 ping 互测矩阵（默认 false）",
+                },
+                "custom_targets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选，额外必测目标 IP 列表（例如 ['8.8.8.8', '10.0.0.1']）",
+                },
                 "include_live_state": {
                     "type": "boolean",
                     "default": False,
                     "description": "是否在返回中附带完整 live_state 详情（默认 false 以精简上下文）",
-                }
+                },
             },
         },
     },
@@ -278,7 +288,11 @@ class EnspMcpServer:
             return await collect_live_topology_state(self.pool)
 
         if name == "ensp_run_audit":
-            report = await run_full_network_audit(self.pool)
+            report = await run_full_network_audit(
+                self.pool,
+                include_loopback=bool(args.get("include_loopback", False)),
+                custom_targets=list(args.get("custom_targets") or []),
+            )
             if not bool(args.get("include_live_state", False)):
                 report.pop("live_state", None)
             return report

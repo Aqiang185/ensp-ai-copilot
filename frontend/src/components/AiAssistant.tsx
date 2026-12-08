@@ -25,8 +25,10 @@ import {
   ArrowDown,
   Plus,
   MessageSquare,
+  Copy,
+  Check,
 } from "lucide-react";
-import type { ApprovalRequest, ChatMessage, ChatSessionSummary, CommandProgressItem, LLMSettings, TokenTelemetry } from "../types";
+import type { ApprovalRequest, ChatMessage, ChatSessionSummary, CommandProgressItem, LLMSettings, PromptTemplateItem, TokenTelemetry } from "../types";
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -47,6 +49,8 @@ interface Props {
   llmSettings: LLMSettings | null;
   telemetry: TokenTelemetry | null;
   pendingApproval: ApprovalRequest | null;
+  promptTemplates: PromptTemplateItem[];
+  onOpenTemplateManager: () => void;
   onModeChange: (m: "simple" | "deep") => void;
   onAutoApproveChange: (val: boolean) => void;
   onSwitchProfile: (profileId: string) => void;
@@ -119,6 +123,7 @@ function CommandProgressCard({
   commands: CommandProgressItem[];
   devicesDone?: Record<string, boolean>;
 }) {
+  const [copiedDev, setCopiedDev] = useState<string | null>(null);
   if (!commands.length) return null;
 
   const grouped: Record<string, CommandProgressItem[]> = {};
@@ -126,6 +131,22 @@ function CommandProgressCard({
     if (!grouped[c.device]) grouped[c.device] = [];
     grouped[c.device].push(c);
   }
+
+  const handleCopyScript = async (devName: string, items: CommandProgressItem[]) => {
+    const cleanCmds = items
+      .filter((i) => i.status !== "error")
+      .map((i) => i.command.trim())
+      .filter(Boolean);
+    const script = cleanCmds.join("\n");
+    if (!script) return;
+    try {
+      await navigator.clipboard.writeText(script);
+      setCopiedDev(devName);
+      setTimeout(() => setCopiedDev((cur) => (cur === devName ? null : cur)), 2000);
+    } catch {
+      // ignore clipboard error
+    }
+  };
 
   return (
     <div className="mt-2.5 rounded-lg bg-[#0c1322] border border-slate-700/80 p-2.5 text-xs">
@@ -138,20 +159,43 @@ function CommandProgressCard({
           const isDone = devicesDone?.[devName];
           const hasErr = items.some((i) => i.status === "error");
           const isRunning = items.some((i) => i.status === "running");
+          const okCount = items.filter((i) => i.status !== "error").length;
 
           return (
             <div key={devName} className="space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-                {isRunning ? (
-                  <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin" />
-                ) : hasErr ? (
-                  <XCircle className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-200 min-w-0">
+                  {isRunning ? (
+                    <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                  ) : hasErr ? (
+                    <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {devName} {isRunning ? "配置中..." : isDone ? "配置完成" : ""}
+                  </span>
+                </div>
+                {okCount > 0 && !isRunning && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyScript(devName, items)}
+                    title="一键复制该设备执行成功的纯净华为 VRP 命令脚本"
+                    className="shrink-0 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 hover:text-emerald-300 flex items-center gap-1 cursor-pointer transition"
+                  >
+                    {copiedDev === devName ? (
+                      <>
+                        <Check className="w-2.5 h-2.5 text-emerald-400" />
+                        <span className="text-emerald-300">已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-2.5 h-2.5" />
+                        <span>复制脚本</span>
+                      </>
+                    )}
+                  </button>
                 )}
-                <span>
-                  {devName} {isRunning ? "配置中..." : isDone ? "配置完成" : ""}
-                </span>
               </div>
               <div className="pl-2 space-y-1 font-mono text-[11px]">
                 {items.map((item, idx) => (
@@ -198,6 +242,8 @@ export const AiAssistant: React.FC<Props> = ({
   llmSettings,
   telemetry,
   pendingApproval,
+  promptTemplates,
+  onOpenTemplateManager,
   onModeChange,
   onAutoApproveChange,
   onSwitchProfile,
@@ -493,21 +539,46 @@ export const AiAssistant: React.FC<Props> = ({
               {tplMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setTplMenuOpen(false)} />
-                  <div className="absolute left-0 top-full mt-1 z-40 w-64 rounded-lg bg-[#162036] border border-slate-700 shadow-2xl py-1 overflow-hidden">
-                    {PROMPT_TEMPLATES.map((tpl) => (
+                  <div className="absolute left-0 top-full mt-1 z-40 w-72 rounded-lg bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+                    <div className="max-h-72 overflow-y-auto py-1">
+                      {(promptTemplates.length > 0
+                        ? promptTemplates
+                        : PROMPT_TEMPLATES.map((t, i) => ({ ...t, id: `fb-${i}`, builtin: true }))
+                      ).map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          onClick={() => {
+                            setInput(tpl.prompt);
+                            setTplMenuOpen(false);
+                            textareaRef.current?.focus();
+                          }}
+                          className="w-full text-left px-3 py-1.5 hover:bg-slate-800 transition cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[11.5px] font-medium text-slate-100 truncate">{tpl.label}</span>
+                            {!tpl.builtin && (
+                              <span className="shrink-0 text-[9.5px] px-1.5 py-0.5 rounded bg-purple-600/25 border border-purple-500/40 text-purple-300">
+                                自定义
+                              </span>
+                            )}
+                          </div>
+                          {tpl.desc && <div className="text-[10px] text-slate-400 truncate">{tpl.desc}</div>}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="border-t border-slate-800 p-1.5 bg-[#101727]">
                       <button
-                        key={tpl.label}
+                        type="button"
                         onClick={() => {
-                          setInput(tpl.prompt);
                           setTplMenuOpen(false);
-                          textareaRef.current?.focus();
+                          onOpenTemplateManager();
                         }}
-                        className="w-full text-left px-3 py-1.5 hover:bg-slate-800 transition cursor-pointer"
+                        className="w-full py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] flex items-center justify-center gap-1 cursor-pointer transition"
                       >
-                        <div className="text-[11.5px] font-medium text-slate-100">{tpl.label}</div>
-                        <div className="text-[10px] text-slate-400 truncate">{tpl.desc}</div>
+                        <Plus className="w-3 h-3" />
+                        管理 / 新增自定义模板
                       </button>
-                    ))}
+                    </div>
                   </div>
                 </>
               )}

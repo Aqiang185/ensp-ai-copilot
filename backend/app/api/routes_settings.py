@@ -453,3 +453,137 @@ async def check_github_update():
         "published_at": published_at,
         "error": None,
     }
+
+
+BUILTIN_PROMPT_TEMPLATES: list[dict] = [
+    {
+        "id": "builtin-topo-auto",
+        "label": "按画布要求全网自动配置",
+        "desc": "读取 .topo 实验要求并全网落地",
+        "prompt": "请先读取当前拓扑结构与画布上的实验要求标注，规划各设备的 VLAN、接口 IP、路由与生成树方案，然后依次下发配置、保存，并用 display 和 ping -a 验证全网连通性。",
+        "builtin": True,
+    },
+    {
+        "id": "builtin-vlan-dhcp",
+        "label": "VLAN + 三层交换 + DHCP",
+        "desc": "Access/Trunk、Vlanif 网关与地址池",
+        "prompt": "请根据当前拓扑划分业务 VLAN：接入交换机配置 Access/Trunk 放行对应 VLAN；核心三层交换机创建 Vlanif 网关并配置 DHCP 地址池自动分配 IP；保存并验证 display vlan 与接口状态。",
+        "builtin": True,
+    },
+    {
+        "id": "builtin-static-rip",
+        "label": "静态路由 / RIP 全网互通",
+        "desc": "子网规划与端到端路由可达",
+        "prompt": "请为当前拓扑规划合理的互联网段，配置各路由器与三层交换机接口 IP，并使用静态路由（或 RIP v2 关闭自动汇总）实现全网互通，保存后使用 ping -a 跨网段验证。",
+        "builtin": True,
+    },
+    {
+        "id": "builtin-ospf-nat",
+        "label": "OSPF 多区域 + NAT 出公网",
+        "desc": "OSPF 邻居建立、默认路由与 Easy-IP",
+        "prompt": "请在内网设备配置 OSPF（骨干区域 Area 0 及规划区域，手工指定 Router-ID），在出口路由器配置默认路由及基于 ACL 的 Easy-IP NAT 转换，保存后用 display ospf peer brief 和 ping 验证。",
+        "builtin": True,
+    },
+    {
+        "id": "builtin-mstp-vrrp",
+        "label": "MSTP + VRRP 双核心冗余",
+        "desc": "多实例根桥负载均衡与网关主备",
+        "prompt": "请在汇聚/核心交换机配置 MSTP 多实例（区分根桥与备份根桥，实现不同 VLAN 路径分流），并在三层网关配置 VRRP 主备与上行链路 Track 联动，保存后验证 display stp brief 与 display vrrp brief。",
+        "builtin": True,
+    },
+    {
+        "id": "builtin-usg-fw",
+        "label": "USG 防火墙安全策略 + NAT",
+        "desc": "Trust/Untrust/DMZ 区域与策略放行",
+        "prompt": "请配置华为 USG 防火墙接口 IP 并加入 Trust/Untrust/DMZ 安全区域，配置内网访问外网的安全策略与源 NAT 策略，保存并核查安全策略命中计数。",
+        "builtin": True,
+    },
+    {
+        "id": "builtin-troubleshoot",
+        "label": "全网故障深度排查（只读）",
+        "desc": "不改配置，定位断网/环路根因",
+        "prompt": "当前网络存在连通性故障，请仅执行只读查询（display interface brief、display vlan、display ip routing-table、display stp brief 等），不要修改配置，定位故障根因并列出具体修复命令方案。",
+        "builtin": True,
+    },
+]
+
+_TEMPLATES_FILE = DATA_DIR / "templates.json"
+
+
+class PromptTemplateUpsert(BaseModel):
+    id: str | None = None
+    label: str
+    desc: str = ""
+    prompt: str
+
+
+def _load_custom_templates() -> list[dict]:
+    try:
+        if _TEMPLATES_FILE.exists():
+            raw = json.loads(_TEMPLATES_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                out: list[dict] = []
+                for item in raw:
+                    if isinstance(item, dict) and item.get("label") and item.get("prompt"):
+                        out.append(
+                            {
+                                "id": str(item.get("id") or f"tpl-{uuid.uuid4().hex[:6]}"),
+                                "label": str(item["label"]).strip(),
+                                "desc": str(item.get("desc") or "").strip(),
+                                "prompt": str(item["prompt"]).strip(),
+                                "builtin": False,
+                            }
+                        )
+                return out
+    except Exception:
+        pass
+    return []
+
+
+def _save_custom_templates(items: list[dict]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _TEMPLATES_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@router.get("/templates")
+async def get_prompt_templates():
+    custom = _load_custom_templates()
+    return {"templates": [*custom, *BUILTIN_PROMPT_TEMPLATES]}
+
+
+@router.post("/templates")
+async def upsert_prompt_template(payload: PromptTemplateUpsert):
+    label = payload.label.strip()
+    prompt_text = payload.prompt.strip()
+    if not label or not prompt_text:
+        raise HTTPException(status_code=400, detail="模板名称与提示词内容不能为空")
+
+    custom = _load_custom_templates()
+    existing = next((t for t in custom if payload.id and t["id"] == payload.id), None)
+    if existing:
+        existing["label"] = label[:40]
+        existing["desc"] = payload.desc.strip()[:80]
+        existing["prompt"] = prompt_text
+    else:
+        custom.insert(
+            0,
+            {
+                "id": f"tpl-{uuid.uuid4().hex[:6]}",
+                "label": label[:40],
+                "desc": payload.desc.strip()[:80],
+                "prompt": prompt_text,
+                "builtin": False,
+            },
+        )
+    _save_custom_templates(custom)
+    return {"saved": True, "templates": [*custom, *BUILTIN_PROMPT_TEMPLATES]}
+
+
+@router.delete("/templates/{tpl_id}")
+async def delete_prompt_template(tpl_id: str):
+    custom = _load_custom_templates()
+    remaining = [t for t in custom if t["id"] != tpl_id]
+    if len(remaining) == len(custom):
+        raise HTTPException(status_code=404, detail="自定义模板不存在或为内置只读模板")
+    _save_custom_templates(remaining)
+    return {"deleted": True, "templates": [*remaining, *BUILTIN_PROMPT_TEMPLATES]}

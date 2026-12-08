@@ -182,6 +182,8 @@ export interface NetworkAuditReport {
   topo_name: string;
   connected_devices: number;
   l3_endpoint_count: number;
+  include_loopback?: boolean;
+  custom_targets?: string[];
   score: number;
   total_checks: number;
   passed_checks: number;
@@ -209,11 +211,21 @@ export interface NetworkAuditReport {
     string,
     {
       ospf_full_peers?: number;
+      bgp_established_peers?: number;
+      vrrp_groups?: Array<{ interface: string; vrid: string; state: string }>;
       routes_summary?: Record<string, { total: number; active: number }>;
     }
   >;
   issues: string[];
   live_state?: LiveTopologyState;
+}
+
+export interface PromptTemplateItem {
+  id: string;
+  label: string;
+  desc: string;
+  prompt: string;
+  builtin: boolean;
 }
 
 export interface ChatMessage {

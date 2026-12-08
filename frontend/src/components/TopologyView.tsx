@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ZoomIn, ZoomOut, Maximize2, Tag, StickyNote, Network, Activity, Loader2, ClipboardCheck } from "lucide-react";
+import { ZoomIn, ZoomOut, Maximize2, Tag, StickyNote, Network, Activity, Loader2, ClipboardCheck, TerminalSquare, FileCode2, RefreshCw, Plug } from "lucide-react";
 import type { CanvasNote, DeviceInfo, LinkInfo, LiveTopologyState } from "../types";
 
 interface Props {
@@ -14,7 +14,22 @@ interface Props {
   selectedId: string | null;
   onSelectDevice: (id: string) => void;
   onDoubleClickDevice?: (id: string) => void;
+  onQuickDisplay?: (dev: DeviceInfo, command: string) => void;
+  onConnectDevice?: (dev: DeviceInfo) => void;
+  onCollectConfig?: (dev: DeviceInfo) => void;
+  onWakeupDevice?: (dev: DeviceInfo) => void;
 }
+
+const QUICK_DIAG_COMMANDS: Array<{ label: string; cmd: string; switchOnly?: boolean }> = [
+  { label: "接口 IP 摘要", cmd: "display ip interface brief" },
+  { label: "物理/协议状态", cmd: "display interface brief" },
+  { label: "VLAN 划分详情", cmd: "display vlan", switchOnly: true },
+  { label: "STP 生成树状态", cmd: "display stp brief", switchOnly: true },
+  { label: "IP 路由表", cmd: "display ip routing-table" },
+  { label: "OSPF 邻居摘要", cmd: "display ospf peer brief" },
+  { label: "BGP 邻居状态", cmd: "display bgp peer" },
+  { label: "VRRP 主备摘要", cmd: "display vrrp brief" },
+];
 
 function shortIf(name: string): string {
   return name
@@ -98,6 +113,10 @@ export const TopologyView: React.FC<Props> = ({
   selectedId,
   onSelectDevice,
   onDoubleClickDevice,
+  onQuickDisplay,
+  onConnectDevice,
+  onCollectConfig,
+  onWakeupDevice,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -107,6 +126,7 @@ export const TopologyView: React.FC<Props> = ({
   const [showIfaces, setShowIfaces] = useState(true);
   const [showNotes, setShowNotes] = useState(true);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ dev: DeviceInfo; x: number; y: number } | null>(null);
   const userTransformedRef = useRef(false);
   const fitViewRef = useRef<() => void>(() => {});
 
@@ -489,7 +509,20 @@ export const TopologyView: React.FC<Props> = ({
                 transform={`translate(${dev.px}, ${dev.py})`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  setCtxMenu(null);
                   if (dev.cli_capable) onSelectDevice(dev.id);
+                }}
+                onContextMenu={(e) => {
+                  if (!dev.cli_capable) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSelectDevice(dev.id);
+                  const rect = containerRef.current?.getBoundingClientRect();
+                  const rawX = rect ? e.clientX - rect.left : e.clientX;
+                  const rawY = rect ? e.clientY - rect.top : e.clientY;
+                  const maxX = rect ? Math.max(12, rect.width - 215) : rawX;
+                  const maxY = rect ? Math.max(12, rect.height - 290) : rawY;
+                  setCtxMenu({ dev, x: Math.min(rawX, maxX), y: Math.min(rawY, maxY) });
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
@@ -703,9 +736,103 @@ export const TopologyView: React.FC<Props> = ({
             </div>
           )}
           {hoveredDev.cli_capable && (
-            <div className="mt-1.5 text-[10px] text-slate-500">单击选中 · 双击打开终端</div>
+            <div className="mt-1.5 text-[10px] text-slate-500">单击选中 · 双击开终端 · 右键快捷诊断</div>
           )}
         </div>
+      )}
+
+      {/* Right-click Quick Diagnostic Context Menu */}
+      {ctxMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setCtxMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCtxMenu(null);
+            }}
+          />
+          <div
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            className="absolute z-50 w-52 rounded-lg bg-[#141e33] border border-slate-700 shadow-2xl py-1 text-xs overflow-hidden"
+          >
+            <div className="px-2.5 py-1.5 border-b border-slate-800 flex items-center justify-between gap-1.5">
+              <span className="font-semibold text-slate-100 truncate">{ctxMenu.dev.name}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded ${
+                  ctxMenu.dev.connected
+                    ? "bg-emerald-950/70 text-emerald-300"
+                    : "bg-slate-800 text-slate-400"
+                }`}
+              >
+                {ctxMenu.dev.connected ? "已连接" : "未连接"}
+              </span>
+            </div>
+
+            {!ctxMenu.dev.connected ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = ctxMenu.dev;
+                  setCtxMenu(null);
+                  onConnectDevice?.(target);
+                }}
+                className="w-full px-2.5 py-1.5 text-left text-emerald-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plug className="w-3.5 h-3.5" />
+                连接此设备
+              </button>
+            ) : (
+              <>
+                <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] text-slate-500">快捷只读诊断（输出至终端）</div>
+                {QUICK_DIAG_COMMANDS.filter(
+                  (c) => !c.switchOnly || ctxMenu.dev.role === "switch"
+                ).map((item) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    onClick={() => {
+                      const target = ctxMenu.dev;
+                      setCtxMenu(null);
+                      onQuickDisplay?.(target, item.cmd);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-left hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer transition"
+                  >
+                    <span className="text-slate-200 flex items-center gap-1.5 truncate">
+                      <TerminalSquare className="w-3 h-3 text-sky-400 shrink-0" />
+                      {item.label}
+                    </span>
+                  </button>
+                ))}
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = ctxMenu.dev;
+                    setCtxMenu(null);
+                    onCollectConfig?.(target);
+                  }}
+                  className="w-full px-2.5 py-1.5 text-left text-sky-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  采集配置快照
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = ctxMenu.dev;
+                    setCtxMenu(null);
+                    onWakeupDevice?.(target);
+                  }}
+                  className="w-full px-2.5 py-1.5 text-left text-amber-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  唤醒 / 重连 Console
+                </button>
+              </>
+            )}
+          </div>
+        </>
       )}
     </div>
   );

@@ -345,3 +345,48 @@ def test_multi_chat_sessions_lifecycle():
         sp = _sessions_path(topo)
         if sp.exists():
             sp.unlink()
+
+
+@pytest.mark.asyncio
+async def test_bgp_vrrp_parsers_and_custom_templates():
+    from app.api.routes_settings import (
+        PromptTemplateUpsert,
+        delete_prompt_template,
+        get_prompt_templates,
+        upsert_prompt_template,
+    )
+    from app.core.audit_matrix import parse_bgp_peers, parse_vrrp_brief
+
+    bgp_out = """
+ BGP local router ID : 1.1.1.1
+ Peer            V          AS  MsgRcvd  MsgSent  OutQ  Up/Down       State PrefRcv
+ 2.2.2.2         4       65001       12       14     0 00:05:12 Established       3
+ 3.3.3.3         4       65002        0        0     0 00:00:00      Active       0
+"""
+    assert parse_bgp_peers(bgp_out) == 1
+
+    vrrp_out = """
+VRID  State        Interface                Type     Virtual IP
+----------------------------------------------------------------
+Total:2     Master:1     Backup:1     Non-active:0
+Interface                VRID  State        Admin-VRRP  Virtual IP
+Vlanif10                 10    Master       -           192.168.10.254
+Vlanif20                 20    Backup       -           192.168.20.254
+"""
+    groups = parse_vrrp_brief(vrrp_out)
+    assert len(groups) == 2
+    assert groups[0] == {"interface": "Vlanif10", "vrid": "10", "state": "Master"}
+    assert groups[1] == {"interface": "Vlanif20", "vrid": "20", "state": "Backup"}
+
+    # Custom template CRUD roundtrip
+    created = await upsert_prompt_template(
+        PromptTemplateUpsert(label="__test_bgp_tpl", desc="测试模板", prompt="配置 BGP 与 RR")
+    )
+    custom = next((t for t in created["templates"] if t["label"] == "__test_bgp_tpl"), None)
+    assert custom is not None and custom["builtin"] is False
+
+    listed = await get_prompt_templates()
+    assert any(t["id"] == custom["id"] for t in listed["templates"])
+
+    deleted = await delete_prompt_template(custom["id"])
+    assert not any(t["id"] == custom["id"] for t in deleted["templates"])

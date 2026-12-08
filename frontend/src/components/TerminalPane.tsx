@@ -33,6 +33,7 @@ interface Props {
   onSelectDevice: (id: string) => void;
   onConnect: (dev: DeviceInfo) => void;
   onWakeup: (dev: DeviceInfo) => void;
+  onQuickDisplay: (dev: DeviceInfo, command: string) => void;
   onCollectConfig: (dev: DeviceInfo) => void;
   onOpenSnapshots: (dev: DeviceInfo) => void;
 }
@@ -52,6 +53,7 @@ export const TerminalPane: React.FC<Props> = ({
   onSelectDevice,
   onConnect,
   onWakeup,
+  onQuickDisplay,
   onCollectConfig,
   onOpenSnapshots,
 }) => {
@@ -357,6 +359,14 @@ export const TerminalPane: React.FC<Props> = ({
                 onSelectDevice(id);
                 if (viewMode === "topology") onViewModeChange("split");
               }}
+              onQuickDisplay={(dev, cmd) => {
+                onSelectDevice(dev.id);
+                if (viewMode === "topology") onViewModeChange("split");
+                onQuickDisplay(dev, cmd);
+              }}
+              onConnectDevice={onConnect}
+              onCollectConfig={onCollectConfig}
+              onWakeupDevice={onWakeup}
             />
           </div>
         )}

@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from pydantic import BaseModel, Field
 
-APP_VERSION = "0.4.3"
+APP_VERSION = "0.5.0"
 APP_AUTHOR = "阿强"
 APP_GITHUB_REPO = "Aqiang185/ensp-ai-copilot"
 APP_GITHUB_URL = f"https://github.com/{APP_GITHUB_REPO}"

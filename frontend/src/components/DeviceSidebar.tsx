@@ -14,6 +14,8 @@ import {
   FolderGit2,
   ArrowUpCircle,
   ExternalLink,
+  Save,
+  Download,
 } from "lucide-react";
 import type { AppInfo, DeviceInfo, SavedProject, UpdateCheckResult } from "../types";
 
@@ -35,6 +37,8 @@ interface Props {
   onOpenPortScan: () => void;
   onOpenAboutUpdate: () => void;
   onConnectAll: () => void;
+  onSaveAll: () => void;
+  onExportConfigs: () => void;
   onToggleConnect: (dev: DeviceInfo) => void;
   onDelete: (dev: DeviceInfo) => void;
 }
@@ -73,6 +77,8 @@ export const DeviceSidebar: React.FC<Props> = ({
   onOpenPortScan,
   onOpenAboutUpdate,
   onConnectAll,
+  onSaveAll,
+  onExportConfigs,
   onToggleConnect,
   onDelete,
 }) => {
@@ -172,6 +178,30 @@ export const DeviceSidebar: React.FC<Props> = ({
           端口扫描
         </button>
       </div>
+
+      {/* Zero-Token Batch Ops Strip (Save All + Export .cfg ZIP) */}
+      {cliDevices.some((d) => d.connected) && (
+        <div className="px-3 py-1.5 border-b border-slate-800/80 bg-[#101726]/70 flex items-center gap-1.5">
+          <button
+            onClick={onSaveAll}
+            disabled={!!loadingAction}
+            className="flex-1 py-1 px-2 text-[11px] rounded bg-slate-800/90 hover:bg-slate-700 text-emerald-300 border border-slate-700/90 flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50"
+            title="并发安全保存所有在线设备的当前配置（0 Token 消耗）"
+          >
+            <Save className="w-3 h-3" />
+            {loadingAction === "save-all" ? "保存中..." : "全网保存"}
+          </button>
+          <button
+            onClick={onExportConfigs}
+            disabled={!!loadingAction}
+            className="flex-1 py-1 px-2 text-[11px] rounded bg-slate-800/90 hover:bg-slate-700 text-sky-300 border border-slate-700/90 flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50"
+            title="并发采集所有在线设备纯净配置并打包为 .cfg ZIP 下载"
+          >
+            <Download className="w-3 h-3" />
+            导出 .cfg 包
+          </button>
+        </div>
+      )}
 
       {/* Device list */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
@@ -310,7 +340,7 @@ export const DeviceSidebar: React.FC<Props> = ({
       <div className="px-2.5 py-2 border-t border-slate-800 bg-[#101727] shrink-0 space-y-1.5 text-[11px]">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0 text-slate-400">
-            <span className="font-mono text-slate-300">v{appInfo?.version || "0.4.3"}</span>
+            <span className="font-mono text-slate-300">v{appInfo?.version || "0.5.0"}</span>
             <span className="text-slate-600">·</span>
             <span className="truncate">作者：{appInfo?.author || "阿强"}</span>
           </div>

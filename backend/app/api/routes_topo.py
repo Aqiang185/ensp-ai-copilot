@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Body, File, HTTPException, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel
 
 from app.config import SAMPLES_DIR
 from app.core.audit_matrix import run_full_network_audit
@@ -100,10 +101,17 @@ async def refresh_live_topology_state():
     return await collect_live_topology_state(session_pool)
 
 
+class AuditRequest(BaseModel):
+    include_loopback: bool = False
+    custom_targets: list[str] = []
+
+
 @router.post("/audit")
-async def audit_full_network():
-    """Run automated full-network acceptance check (links, routing, pairwise ping -a matrix)."""
-    return await run_full_network_audit(session_pool)
+async def audit_full_network(payload: AuditRequest | None = Body(default=None)):
+    """Run automated full-network acceptance check (links, routing, BGP/VRRP, pairwise & custom ping -a matrix)."""
+    inc_lo = payload.include_loopback if payload else False
+    customs = payload.custom_targets if payload else []
+    return await run_full_network_audit(session_pool, include_loopback=inc_lo, custom_targets=customs)
 
 
 @router.get("/projects")

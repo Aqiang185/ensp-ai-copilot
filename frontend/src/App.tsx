@@ -10,6 +10,7 @@ import type {
   LinkInfo,
   LiveTopologyState,
   LLMSettings,
+  PromptTemplateItem,
   SavedProject,
   TokenTelemetry,
   UpdateCheckResult,
@@ -17,7 +18,7 @@ import type {
 import { DeviceSidebar } from "./components/DeviceSidebar";
 import { CenterViewMode, TerminalPane } from "./components/TerminalPane";
 import { AiAssistant } from "./components/AiAssistant";
-import { AboutUpdateModal, AddDeviceModal, AuditModal, OnboardingModal, PortScanModal, SettingsModal, SnapshotModal } from "./components/Modals";
+import { AboutUpdateModal, AddDeviceModal, AuditModal, OnboardingModal, PortScanModal, PromptTemplateModal, SettingsModal, SnapshotModal } from "./components/Modals";
 
 export default function App() {
   const [topoName, setTopoName] = useState<string>("");
@@ -50,6 +51,8 @@ export default function App() {
   const [auditOpen, setAuditOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>([]);
   const [snapshotDevice, setSnapshotDevice] = useState<DeviceInfo | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -223,6 +226,7 @@ export default function App() {
       }
     }).catch(() => {});
     api.getAppInfo().then((info) => setAppInfo(info)).catch(() => {});
+    api.getPromptTemplates().then((res) => setPromptTemplates(res.templates || [])).catch(() => {});
     const timer = setTimeout(() => {
       runUpdateCheck(true);
     }, 1500);
@@ -583,6 +587,37 @@ export default function App() {
     }
   };
 
+  const handleSaveAllDevices = async () => {
+    setLoadingAction("save-all");
+    try {
+      const res = await api.saveAllDevices();
+      notify(`全网保存完成：${res.ok_count}/${res.total} 台设备已持久化配置`);
+    } catch (e) {
+      notify(`全网保存失败: ${(e as Error).message}`);
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleExportConfigs = () => {
+    window.open("/api/devices/export-configs", "_blank");
+    notify("正在采集全部在线设备配置并打包 .cfg ZIP...");
+  };
+
+  const handleQuickDisplay = async (dev: DeviceInfo, command: string) => {
+    try {
+      notify(`正在 ${dev.name} 上执行 ${command}...`);
+      const res = await api.quickDisplay(dev.id, command);
+      if (res.has_error) {
+        notify(`${dev.name} 执行提示异常: ${res.error_message || "请查看终端输出"}`);
+      } else {
+        notify(`${dev.name} 已完成 ${command}（结果已输出至下方终端）`);
+      }
+    } catch (e) {
+      notify(`快捷诊断失败: ${(e as Error).message}`);
+    }
+  };
+
   const handleToggleConnect = async (dev: DeviceInfo) => {
     try {
       if (dev.connected) {
@@ -725,6 +760,8 @@ export default function App() {
           }
         }}
         onConnectAll={handleConnectAll}
+        onSaveAll={handleSaveAllDevices}
+        onExportConfigs={handleExportConfigs}
         onToggleConnect={handleToggleConnect}
         onDelete={handleDeleteDevice}
       />
@@ -763,6 +800,7 @@ export default function App() {
         onSelectDevice={setSelectedId}
         onConnect={handleToggleConnect}
         onWakeup={handleWakeupDevice}
+        onQuickDisplay={handleQuickDisplay}
         onCollectConfig={handleCollectConfig}
         onOpenSnapshots={(dev) => setSnapshotDevice(dev)}
       />
@@ -798,6 +836,8 @@ export default function App() {
         llmSettings={llmSettings}
         telemetry={telemetry}
         pendingApproval={pendingApproval}
+        promptTemplates={promptTemplates}
+        onOpenTemplateManager={() => setTemplateModalOpen(true)}
         onModeChange={setMode}
         onAutoApproveChange={setAutoApprove}
         onSwitchProfile={handleSwitchProfile}
@@ -905,6 +945,19 @@ export default function App() {
             // ignore
           }
         }}
+      />
+
+      <PromptTemplateModal
+        open={templateModalOpen}
+        templates={promptTemplates}
+        onUpdated={(tpls) => {
+          setPromptTemplates(tpls);
+          notify("实验提示词模板已更新");
+        }}
+        onApplyTemplate={(text) => {
+          setPrefillPrompt({ id: Date.now(), text });
+        }}
+        onClose={() => setTemplateModalOpen(false)}
       />
     </div>
   );

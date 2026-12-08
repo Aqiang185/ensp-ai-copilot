@@ -8,6 +8,7 @@ import type {
   LLMSettings,
   NetworkAuditReport,
   PortScanResult,
+  PromptTemplateItem,
   RemoteModelInfo,
   SavedProject,
   SnapshotMeta,
@@ -41,8 +42,15 @@ export const api = {
   refreshLiveState: () =>
     req<LiveTopologyState>("/api/topology/refresh-state", { method: "POST" }),
 
-  runNetworkAudit: () =>
-    req<NetworkAuditReport>("/api/topology/audit", { method: "POST" }),
+  runNetworkAudit: (payload?: { include_loopback?: boolean; custom_targets?: string[] }) =>
+    req<NetworkAuditReport>("/api/topology/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        include_loopback: payload?.include_loopback ?? false,
+        custom_targets: payload?.custom_targets ?? [],
+      }),
+    }),
 
   getProjects: () =>
     req<{ active_topo: string; projects: SavedProject[] }>("/api/topology/projects"),
@@ -117,6 +125,23 @@ export const api = {
     req<{ results: Array<{ id: string; name: string; connected: boolean; error: string | null }> }>(
       "/api/devices/connect-all",
       { method: "POST" }
+    ),
+
+  saveAllDevices: () =>
+    req<{
+      total: number;
+      ok_count: number;
+      results: Array<{ id: string; name: string; ok: boolean; error: string | null; duration_ms: number }>;
+    }>("/api/devices/save-all", { method: "POST" }),
+
+  quickDisplay: (id: string, command: string) =>
+    req<{ device: string; command: string; raw_output: string; has_error: boolean; error_message?: string | null }>(
+      `/api/devices/${id}/quick-display`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command }),
+      }
     ),
 
   collectDeviceConfig: (id: string) =>
@@ -204,4 +229,19 @@ export const api = {
     req<AppInfo>(refresh ? "/api/settings/app-info?refresh=true" : "/api/settings/app-info"),
 
   checkUpdate: () => req<UpdateCheckResult>("/api/settings/check-update"),
+
+  getPromptTemplates: () => req<{ templates: PromptTemplateItem[] }>("/api/settings/templates"),
+
+  upsertPromptTemplate: (payload: { id?: string; label: string; desc: string; prompt: string }) =>
+    req<{ saved: boolean; templates: PromptTemplateItem[] }>("/api/settings/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deletePromptTemplate: (id: string) =>
+    req<{ deleted: boolean; templates: PromptTemplateItem[] }>(
+      `/api/settings/templates/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
 };

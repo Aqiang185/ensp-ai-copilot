@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import re
+import zipfile
+from datetime import datetime
+from urllib.parse import quote
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.core.safety import (
@@ -21,6 +27,10 @@ class RollbackRequest(BaseModel):
     dry_run: bool = True
     commands: list[str] | None = None
     save_after: bool = True
+
+
+class QuickDisplayRequest(BaseModel):
+    command: str
 
 
 async def _probe_port(host: str, port: int, timeout: float = 0.25) -> int | None:
@@ -92,6 +102,110 @@ async def delete_device(device_id: str):
 @router.post("/connect-all")
 async def connect_all_devices():
     return await session_pool.connect_all()
+
+
+@router.post("/save-all")
+async def save_all_devices():
+    """Concurrently save running configuration on all connected CLI devices."""
+    connected = [d for d in session_pool.list_devices() if d.connected and d.cli_capable]
+    if not connected:
+        raise HTTPException(status_code=400, detail="当前没有已连接的 CLI 设备")
+
+    async def _save_one(dev):
+        sess = session_pool.get_session(dev.id)
+        if not sess or not sess.connected:
+            return {"id": dev.id, "name": dev.name, "ok": False, "error": "设备未连接", "duration_ms": 0}
+        try:
+            res = await sess.save_configuration(by_ai=False)
+            return {
+                "id": dev.id,
+                "name": dev.name,
+                "ok": not res.has_error,
+                "error": res.error_message,
+                "duration_ms": res.duration_ms,
+            }
+        except Exception as exc:
+            return {"id": dev.id, "name": dev.name, "ok": False, "error": str(exc), "duration_ms": 0}
+
+    results = list(await asyncio.gather(*[_save_one(d) for d in connected]))
+    ok_count = sum(1 for r in results if r["ok"])
+    return {"total": len(results), "ok_count": ok_count, "results": results}
+
+
+@router.get("/export-configs")
+async def export_all_configs_zip():
+    """Concurrently collect running-configs from all connected CLI devices and export as a .cfg ZIP archive."""
+    connected = [d for d in session_pool.list_devices() if d.connected and d.cli_capable]
+    if not connected:
+        raise HTTPException(status_code=400, detail="当前没有已连接的 CLI 设备，无法导出配置包")
+
+    topo_name = session_pool.topology.topo_name or "ensp_lab"
+
+    async def _collect_one(dev):
+        sess = session_pool.get_session(dev.id)
+        if not sess or not sess.connected:
+            return dev.name, None, "未连接"
+        try:
+            cfg = await sess.get_current_configuration(by_ai=False)
+            save_config_snapshot(dev.id, dev.name, cfg, label="export", topo_name=topo_name)
+            return dev.name, cfg, None
+        except Exception as exc:
+            return dev.name, None, str(exc)
+
+    collected = list(await asyncio.gather(*[_collect_one(d) for d in connected]))
+
+    buf = io.BytesIO()
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        readme_lines = [
+            f"eNSP AI Copilot 全网配置导出包",
+            f"拓扑名称: {topo_name}",
+            f"导出时间: {datetime.now().isoformat(timespec='seconds')}",
+            f"已连接设备数: {len(connected)}",
+            "",
+            "设备清单:",
+        ]
+        for dev_name, cfg, err in collected:
+            safe_name = re.sub(r'[^A-Za-z0-9\u4e00-\u9fff._-]+', "_", dev_name).strip("_") or "device"
+            if cfg is not None:
+                zf.writestr(f"{safe_name}.cfg", cfg.encode("utf-8"))
+                readme_lines.append(f"  - {dev_name} -> {safe_name}.cfg ({len(cfg.splitlines())} 行)")
+            else:
+                readme_lines.append(f"  - {dev_name} -> 采集失败: {err}")
+        if session_pool.topology.links:
+            readme_lines.append("")
+            readme_lines.append("链路拓扑:")
+            for lk in session_pool.topology.links:
+                readme_lines.append(
+                    f"  - {lk.src_device}:{lk.src_interface} <-> {lk.dst_device}:{lk.dst_interface}"
+                )
+        zf.writestr("README_TOPOLOGY.txt", "\n".join(readme_lines).encode("utf-8"))
+
+    safe_topo = re.sub(r'[^A-Za-z0-9\u4e00-\u9fff._-]+', "_", topo_name).strip("_") or "ensp_lab"
+    filename = f"{safe_topo}_configs_{ts}.zip"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"configs_{ts}.zip\"; filename*=UTF-8''{quote(filename)}"
+        },
+    )
+
+
+@router.post("/{device_id}/quick-display")
+async def run_quick_display(device_id: str, payload: QuickDisplayRequest):
+    """Run a whitelisted read-only diagnostic command on a device (output streams live to xterm.js)."""
+    cmd = payload.command.strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="命令不能为空")
+    if not cmd.lower().startswith(("display ", "dis ", "ping ", "tracert ")):
+        raise HTTPException(status_code=400, detail="快捷诊断仅允许执行 display / ping / tracert 只读命令")
+    sess = session_pool.get_session(device_id)
+    if not sess or not sess.connected:
+        raise HTTPException(status_code=400, detail="设备未连接")
+    await sess.ensure_user_view(by_ai=False)
+    res = await sess.execute_command(cmd, timeout=15.0, by_ai=False, expect_user_view=True)
+    return res.model_dump()
 
 
 @router.post("/{device_id}/connect")

@@ -25,6 +25,32 @@ def parse_vrp_ping(output: str) -> dict[str, Any]:
     }
 
 
+def parse_bgp_peers(output: str) -> int:
+    """Parse Huawei 'display bgp peer' output and count Established neighbors."""
+    return len(re.findall(r"\bEstablished\b", output, re.IGNORECASE))
+
+
+def parse_vrrp_brief(output: str) -> list[dict[str, str]]:
+    """Parse Huawei 'display vrrp brief' output to extract interface, VRID, and state (Master/Backup/Initialize)."""
+    groups: list[dict[str, str]] = []
+    for line in output.splitlines():
+        m = re.match(
+            r"^\s*((?:Vlanif|GigabitEthernet|Ethernet|GE|Eth|LoopBack)\S+)\s+(\d+)\s+"
+            r"(Master|Backup|Initialize)\b",
+            line,
+            re.IGNORECASE,
+        )
+        if m:
+            groups.append(
+                {
+                    "interface": m.group(1),
+                    "vrid": m.group(2),
+                    "state": m.group(3).capitalize(),
+                }
+            )
+    return groups
+
+
 def _strip_mask(ip_cidr: str) -> str:
     return ip_cidr.split("/")[0].strip()
 
@@ -44,7 +70,12 @@ async def _collect_routing_summary(pool: SessionPool, device_id: str) -> tuple[s
         return (dev.name if dev else device_id), {}
 
     await sess.ensure_user_view(by_ai=False)
-    info: dict[str, Any] = {"ospf_full_peers": 0, "routes_summary": {}}
+    info: dict[str, Any] = {
+        "ospf_full_peers": 0,
+        "bgp_established_peers": 0,
+        "vrrp_groups": [],
+        "routes_summary": {},
+    }
 
     # Routing table protocol statistics
     r_stat = await sess.execute_command(
@@ -67,15 +98,33 @@ async def _collect_routing_summary(pool: SessionPool, device_id: str) -> tuple[s
         full_count = len(re.findall(r"\bFull\b", r_ospf.raw_output, re.IGNORECASE))
         info["ospf_full_peers"] = full_count
 
+    # BGP neighbor check
+    r_bgp = await sess.execute_command(
+        "display bgp peer", timeout=6.0, by_ai=False, expect_user_view=True
+    )
+    if not r_bgp.has_error:
+        info["bgp_established_peers"] = parse_bgp_peers(r_bgp.raw_output)
+
+    # VRRP brief check
+    r_vrrp = await sess.execute_command(
+        "display vrrp brief", timeout=6.0, by_ai=False, expect_user_view=True
+    )
+    if not r_vrrp.has_error:
+        info["vrrp_groups"] = parse_vrrp_brief(r_vrrp.raw_output)
+
     return dev.name, info
 
 
-async def run_full_network_audit(pool: SessionPool) -> dict[str, Any]:
+async def run_full_network_audit(
+    pool: SessionPool,
+    include_loopback: bool = False,
+    custom_targets: list[str] | None = None,
+) -> dict[str, Any]:
     """
     Execute a comprehensive automated network acceptance check:
       1) Live link & interface health (cross-checking topology links vs UP/DOWN status)
-      2) Routing table & OSPF/RIP protocol summary
-      3) Pairwise L3 gateway/interface ping reachability matrix (ping -a src_ip dst_ip)
+      2) Routing table, OSPF/BGP neighbor & VRRP summary
+      3) Pairwise L3 gateway/interface (+ optional LoopBack & custom IP) ping reachability matrix
     """
     live = await collect_live_topology_state(pool)
     live_devs: dict[str, Any] = live.get("devices", {})
@@ -113,14 +162,15 @@ async def run_full_network_audit(pool: SessionPool) -> dict[str, Any]:
         if isinstance(item, tuple):
             routing_by_dev[item[0]] = item[1]
 
-    # 3. Build representative L3 endpoints (one per device+subnet, preferring Vlanif & active physical IPs)
+    # 3. Build representative L3 endpoints (one per device+subnet, optionally including LoopBack)
+    skip_prefixes = ("meth", "null") if include_loopback else ("meth", "null", "loopback")
     l3_endpoints: list[dict[str, str]] = []
     seen_device_net: set[tuple[str, str]] = set()
     for dev in connected:
         st = live_devs.get(dev.name, {})
         for if_name, if_st in st.get("interfaces", {}).items():
             ip_cidr = (if_st.get("ip") or "").strip()
-            if not ip_cidr or if_name.lower().startswith(("meth", "null", "loopback")):
+            if not ip_cidr or if_name.lower().startswith(skip_prefixes):
                 continue
             if if_st.get("phy") == "down":
                 continue
@@ -140,7 +190,8 @@ async def run_full_network_audit(pool: SessionPool) -> dict[str, Any]:
                 }
             )
 
-    # Select cross-device pairs across distinct endpoints (capped at 18 pairs for fast execution)
+    # Select cross-device pairs across distinct endpoints (capped at 24 pairs for fast execution)
+    max_auto_pairs = 24 if include_loopback else 18
     pairs: list[tuple[dict[str, str], dict[str, str]]] = []
     seen_pair_keys: set[tuple[str, str]] = set()
     for i, src in enumerate(l3_endpoints):
@@ -152,10 +203,50 @@ async def run_full_network_audit(pool: SessionPool) -> dict[str, Any]:
                 continue
             seen_pair_keys.add(pk)
             pairs.append((src, dst))
-            if len(pairs) >= 18:
+            if len(pairs) >= max_auto_pairs:
                 break
-        if len(pairs) >= 18:
+        if len(pairs) >= max_auto_pairs:
             break
+
+    # Append custom target IP tests (from up to 2 representative source devices per target)
+    valid_custom_ips: list[str] = []
+    for raw_ip in custom_targets or []:
+        tok = str(raw_ip or "").strip()
+        if not tok:
+            continue
+        try:
+            ipaddress.ip_address(tok)
+            if tok not in valid_custom_ips:
+                valid_custom_ips.append(tok)
+        except ValueError:
+            continue
+
+    if valid_custom_ips and l3_endpoints:
+        # Pick one representative endpoint per unique device (prefer non-LoopBack / router first)
+        rep_sources: list[dict[str, str]] = []
+        seen_src_devs: set[str] = set()
+        for ep in l3_endpoints:
+            if ep["device"] not in seen_src_devs:
+                seen_src_devs.add(ep["device"])
+                rep_sources.append(ep)
+                if len(rep_sources) >= 2:
+                    break
+        for target_ip in valid_custom_ips[:8]:
+            dst_ep = {
+                "device_id": "",
+                "device": "自定义目标",
+                "interface": "custom",
+                "ip": target_ip,
+                "cidr": target_ip,
+                "subnet": target_ip,
+            }
+            for src_ep in rep_sources:
+                if src_ep["ip"] == target_ip:
+                    continue
+                pk = (src_ep["ip"], target_ip)
+                if pk not in seen_pair_keys:
+                    seen_pair_keys.add(pk)
+                    pairs.append((src_ep, dst_ep))
 
     # Execute pings grouped per source device concurrently (sequential within each device lock)
     ping_matrix: list[dict[str, Any]] = []
@@ -219,6 +310,8 @@ async def run_full_network_audit(pool: SessionPool) -> dict[str, Any]:
         "topo_name": pool.topology.topo_name,
         "connected_devices": len(connected),
         "l3_endpoint_count": len(l3_endpoints),
+        "include_loopback": include_loopback,
+        "custom_targets": valid_custom_ips,
         "score": score,
         "total_checks": total_checks,
         "passed_checks": passed_checks,

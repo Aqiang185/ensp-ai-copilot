@@ -1,6 +1,6 @@
 [project]
 name = "ensp-ai-copilot"
-version = "0.4.3"
+version = "0.5.0"
 description = "eNSP AI Network Automation Workbench"
 authors = [{ name = "阿强" }]
 license = { text = "Apache-2.0" }
