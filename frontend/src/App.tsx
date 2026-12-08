@@ -5,6 +5,7 @@ import type {
   ApprovalRequest,
   CanvasNote,
   ChatMessage,
+  ChatSessionSummary,
   DeviceInfo,
   LinkInfo,
   LiveTopologyState,
@@ -34,6 +35,8 @@ export default function App() {
   const [llmSettings, setLlmSettings] = useState<LLMSettings | null>(null);
   const [mode, setMode] = useState<"simple" | "deep">("simple");
   const [autoApprove, setAutoApprove] = useState(true);
+  const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeChatSessionId, setActiveChatSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [running, setRunning] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -251,7 +254,25 @@ export default function App() {
           const ev = JSON.parse(evt.data);
           const curId = activeAssistantIdRef.current;
 
-          if (ev.type === "history" && Array.isArray(ev.messages)) {
+          if (ev.type === "sessions") {
+            if (Array.isArray(ev.sessions)) {
+              setChatSessions(ev.sessions);
+            }
+            if (ev.active_session_id) {
+              setActiveChatSessionId(ev.active_session_id);
+            }
+            if (ev.replace && Array.isArray(ev.messages)) {
+              const restored = ev.messages.map(
+                (m: { role: "user" | "assistant"; content: string }, i: number) => ({
+                  id: `hist-${ev.active_session_id || "s"}-${i}-${Date.now()}`,
+                  role: m.role,
+                  content: m.content,
+                })
+              );
+              setMessages(restored);
+              setTelemetry(null);
+            }
+          } else if (ev.type === "history" && Array.isArray(ev.messages)) {
             const restored = ev.messages.map(
               (m: { role: "user" | "assistant"; content: string }, i: number) => ({
                 id: `hist-${i}-${Date.now()}`,
@@ -638,6 +659,26 @@ export default function App() {
     agentWsRef.current?.send(JSON.stringify({ type: "clear" }));
   };
 
+  const handleNewChatSession = () => {
+    if (running) return;
+    agentWsRef.current?.send(JSON.stringify({ type: "new_session" }));
+  };
+
+  const handleSwitchChatSession = (sid: string) => {
+    if (running || !sid) return;
+    agentWsRef.current?.send(JSON.stringify({ type: "switch_session", session_id: sid }));
+  };
+
+  const handleRenameChatSession = (sid: string, title: string) => {
+    if (!sid || !title.trim()) return;
+    agentWsRef.current?.send(JSON.stringify({ type: "rename_session", session_id: sid, title: title.trim() }));
+  };
+
+  const handleDeleteChatSession = (sid: string) => {
+    if (running || !sid) return;
+    agentWsRef.current?.send(JSON.stringify({ type: "delete_session", session_id: sid }));
+  };
+
   const handleApprove = (planId: string, approved: boolean, editedCommands?: string[]) => {
     agentWsRef.current?.send(
       JSON.stringify({ type: "approve", plan_id: planId, approved, commands: editedCommands })
@@ -734,6 +775,8 @@ export default function App() {
 
       <AiAssistant
         width={rightWidth}
+        sessions={chatSessions}
+        activeSessionId={activeChatSessionId}
         messages={messages}
         mode={mode}
         running={running}
@@ -745,6 +788,10 @@ export default function App() {
         onModeChange={setMode}
         onAutoApproveChange={setAutoApprove}
         onSwitchProfile={handleSwitchProfile}
+        onNewSession={handleNewChatSession}
+        onSwitchSession={handleSwitchChatSession}
+        onRenameSession={handleRenameChatSession}
+        onDeleteSession={handleDeleteChatSession}
         onSend={handleSendChat}
         onStop={handleStopChat}
         onClear={handleClearChat}

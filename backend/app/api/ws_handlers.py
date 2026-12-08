@@ -7,7 +7,16 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.config import load_llm_settings
 from app.core.agent import EnspAgentOrchestrator, _infer_context_limit
-from app.core.persistence import clear_persisted_chat_history, load_chat_history, save_chat_history
+from app.core.persistence import (
+    create_chat_session,
+    delete_chat_session,
+    get_active_chat_session,
+    load_chat_sessions,
+    rename_chat_session,
+    summarize_chat_sessions,
+    switch_chat_session,
+    update_chat_session_messages,
+)
 from app.core.session_pool import session_pool
 
 router = APIRouter()
@@ -76,7 +85,10 @@ async def terminal_ws(websocket: WebSocket, device_id: str):
 async def agent_ws(websocket: WebSocket, session_id: str):
     await websocket.accept()
     current_topo_name: str = session_pool.topology.topo_name or "default"
-    chat_history: list[dict[str, Any]] = load_chat_history(current_topo_name)
+    session_store: dict[str, Any] = load_chat_sessions(current_topo_name)
+    active_sess = get_active_chat_session(session_store)
+    active_chat_id: str = active_sess["id"]
+    chat_history: list[dict[str, Any]] = list(active_sess.get("messages") or [])
     session_usage: dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
     active_task: asyncio.Task[None] | None = None
     active_cancel: asyncio.Event | None = None
@@ -87,8 +99,25 @@ async def agent_ws(websocket: WebSocket, session_id: str):
         async with send_lock:
             await websocket.send_json(event)
 
-    # Restore persisted chat history for the active topology on connect
-    await emit({"type": "history", "topo_name": current_topo_name, "messages": chat_history, "replace": True})
+    async def emit_sessions(replace_messages: bool = True) -> None:
+        await emit(
+            {
+                "type": "sessions",
+                "topo_name": current_topo_name,
+                "active_session_id": active_chat_id,
+                "sessions": summarize_chat_sessions(session_store),
+                "messages": chat_history if replace_messages else None,
+                "replace": replace_messages,
+            }
+        )
+
+    def reset_usage() -> None:
+        session_usage["prompt"] = 0
+        session_usage["completion"] = 0
+        session_usage["total"] = 0
+
+    # Restore persisted multi-session list and active chat history on connect
+    await emit_sessions(replace_messages=True)
 
     try:
         while True:
@@ -116,30 +145,71 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                 continue
 
             if msg_type == "switch_topo":
-                # Isolate conversation history per topology when switching projects
+                # Isolate multi-session conversation lists per topology when switching projects
                 new_topo = str(msg.get("topo_name") or session_pool.topology.topo_name or "default")
                 current_topo_name = new_topo
-                chat_history[:] = load_chat_history(current_topo_name)
-                session_usage["prompt"] = 0
-                session_usage["completion"] = 0
-                session_usage["total"] = 0
-                await emit(
-                    {
-                        "type": "history",
-                        "topo_name": current_topo_name,
-                        "messages": chat_history,
-                        "replace": True,
-                    }
-                )
+                session_store = load_chat_sessions(current_topo_name)
+                active_sess = get_active_chat_session(session_store)
+                active_chat_id = active_sess["id"]
+                chat_history[:] = list(active_sess.get("messages") or [])
+                reset_usage()
+                await emit_sessions(replace_messages=True)
+                continue
+
+            if msg_type == "new_session":
+                if active_task and not active_task.done():
+                    await emit({"type": "error", "message": "当前会话任务运行中，请先停止后再新建会话。"})
+                    continue
+                title = str(msg.get("title") or "").strip()
+                session_store, new_s = create_chat_session(current_topo_name, title=title)
+                active_chat_id = new_s["id"]
+                chat_history.clear()
+                reset_usage()
+                await emit_sessions(replace_messages=True)
+                continue
+
+            if msg_type == "switch_session":
+                if active_task and not active_task.done():
+                    await emit({"type": "error", "message": "当前会话任务运行中，请先停止后再切换会话。"})
+                    continue
+                target_id = str(msg.get("session_id") or "").strip()
+                if not target_id or target_id == active_chat_id:
+                    continue
+                session_store, target = switch_chat_session(current_topo_name, target_id)
+                if target:
+                    active_chat_id = target["id"]
+                    chat_history[:] = list(target.get("messages") or [])
+                    reset_usage()
+                    await emit_sessions(replace_messages=True)
+                continue
+
+            if msg_type == "rename_session":
+                target_id = str(msg.get("session_id") or active_chat_id).strip()
+                new_title = str(msg.get("title") or "").strip()
+                if new_title:
+                    session_store = rename_chat_session(current_topo_name, target_id, new_title)
+                    await emit_sessions(replace_messages=False)
+                continue
+
+            if msg_type == "delete_session":
+                if active_task and not active_task.done():
+                    await emit({"type": "error", "message": "当前会话任务运行中，请先停止后再删除会话。"})
+                    continue
+                target_id = str(msg.get("session_id") or active_chat_id).strip()
+                session_store = delete_chat_session(current_topo_name, target_id)
+                active_sess = get_active_chat_session(session_store)
+                active_chat_id = active_sess["id"]
+                chat_history[:] = list(active_sess.get("messages") or [])
+                reset_usage()
+                await emit_sessions(replace_messages=True)
                 continue
 
             if msg_type == "clear":
                 chat_history.clear()
-                clear_persisted_chat_history(current_topo_name)
-                session_usage["prompt"] = 0
-                session_usage["completion"] = 0
-                session_usage["total"] = 0
+                session_store = update_chat_session_messages(current_topo_name, active_chat_id, [])
+                reset_usage()
                 await emit({"type": "cleared"})
+                await emit_sessions(replace_messages=False)
                 continue
 
             if msg_type == "compact":
@@ -157,7 +227,9 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                         chat_history[:] = [
                             {"role": "assistant", "content": f"**[已压缩历史上下文摘要]**\n\n{summary}"}
                         ]
-                        save_chat_history(chat_history, current_topo_name)
+                        session_store = update_chat_session_messages(
+                            current_topo_name, active_chat_id, chat_history
+                        )
                     await emit(
                         {
                             "type": "compacted",
@@ -166,6 +238,7 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                             "after_tokens": after_tok,
                         }
                     )
+                    await emit_sessions(replace_messages=False)
                     await emit(
                         {
                             "type": "usage",
@@ -217,7 +290,11 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                     auto_ok: bool,
                     orch: EnspAgentOrchestrator,
                     cancel_ev: asyncio.Event,
+                    target_chat_id: str,
+                    target_topo: str,
                 ) -> None:
+                    nonlocal session_store
+                    was_empty = len(chat_history) == 0
                     try:
                         reply = await orch.run(
                             prompt=p,
@@ -231,15 +308,30 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                         )
                         chat_history.append({"role": "user", "content": p})
                         chat_history.append({"role": "assistant", "content": reply})
-                        save_chat_history(chat_history, current_topo_name)
+                        session_store = update_chat_session_messages(
+                            target_topo,
+                            target_chat_id,
+                            chat_history,
+                            auto_title_from=p if was_empty else None,
+                        )
                         await emit({"type": "done", "content": reply})
+                        await emit_sessions(replace_messages=False)
                     except asyncio.CancelledError:
                         await emit({"type": "stopped", "message": "任务已取消"})
                     except Exception as exc:
                         await emit({"type": "error", "message": str(exc)})
 
                 active_task = asyncio.create_task(
-                    run_job(prompt, mode, images, auto_approve, active_orchestrator, active_cancel)
+                    run_job(
+                        prompt,
+                        mode,
+                        images,
+                        auto_approve,
+                        active_orchestrator,
+                        active_cancel,
+                        active_chat_id,
+                        current_topo_name,
+                    )
                 )
     except WebSocketDisconnect:
         if active_cancel:

@@ -225,3 +225,10 @@ export interface ChatMessage {
   devicesDone?: Record<string, boolean>;
   statusText?: string;
 }
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  updated_at: string;
+}

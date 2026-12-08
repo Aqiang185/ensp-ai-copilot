@@ -23,8 +23,10 @@ import {
   BookOpen,
   ChevronDown,
   ArrowDown,
+  Plus,
+  MessageSquare,
 } from "lucide-react";
-import type { ApprovalRequest, ChatMessage, CommandProgressItem, LLMSettings, TokenTelemetry } from "../types";
+import type { ApprovalRequest, ChatMessage, ChatSessionSummary, CommandProgressItem, LLMSettings, TokenTelemetry } from "../types";
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -35,6 +37,8 @@ function fmtTokens(n: number): string {
 
 interface Props {
   width: number;
+  sessions: ChatSessionSummary[];
+  activeSessionId: string;
   messages: ChatMessage[];
   mode: "simple" | "deep";
   running: boolean;
@@ -46,6 +50,10 @@ interface Props {
   onModeChange: (m: "simple" | "deep") => void;
   onAutoApproveChange: (val: boolean) => void;
   onSwitchProfile: (profileId: string) => void;
+  onNewSession: () => void;
+  onSwitchSession: (sessionId: string) => void;
+  onRenameSession: (sessionId: string, title: string) => void;
+  onDeleteSession: (sessionId: string) => void;
   onSend: (prompt: string, images: string[]) => void;
   onStop: () => void;
   onClear: () => void;
@@ -180,6 +188,8 @@ function CommandProgressCard({
 
 export const AiAssistant: React.FC<Props> = ({
   width,
+  sessions,
+  activeSessionId,
   messages,
   mode,
   running,
@@ -191,6 +201,10 @@ export const AiAssistant: React.FC<Props> = ({
   onModeChange,
   onAutoApproveChange,
   onSwitchProfile,
+  onNewSession,
+  onSwitchSession,
+  onRenameSession,
+  onDeleteSession,
   onSend,
   onStop,
   onClear,
@@ -205,6 +219,8 @@ export const AiAssistant: React.FC<Props> = ({
   const [approvalDraft, setApprovalDraft] = useState("");
   const [tplMenuOpen, setTplMenuOpen] = useState(false);
   const [isAtBottom, setIsAtBottom] = useState(true);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
   const imgInputRef = useRef<HTMLInputElement>(null);
@@ -346,6 +362,103 @@ export const AiAssistant: React.FC<Props> = ({
             <Settings className="w-3.5 h-3.5" />
           </button>
         </div>
+      </div>
+
+      {/* Multi-Session Chat Tab Bar */}
+      <div className="px-2 py-1.5 border-b border-slate-800/90 bg-[#0f1626] flex items-center gap-1 shrink-0">
+        <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {(sessions.length > 0
+            ? sessions
+            : [{ id: activeSessionId || "default", title: "默认会话", message_count: messages.length, updated_at: "" }]
+          ).map((s) => {
+            const isActive = s.id === activeSessionId || (!activeSessionId && sessions.length <= 1);
+            const isRenaming = renamingId === s.id;
+            return (
+              <div
+                key={s.id}
+                onClick={() => {
+                  if (!running && !isActive && !isRenaming) onSwitchSession(s.id);
+                }}
+                onDoubleClick={() => {
+                  if (running) return;
+                  setRenamingId(s.id);
+                  setRenameDraft(s.title);
+                }}
+                title={
+                  running
+                    ? "AI 回复中，请等待或停止后再切换会话"
+                    : `${s.title}（双击可重命名 · ${s.message_count} 条消息）`
+                }
+                className={`group shrink-0 max-w-[155px] flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] transition ${
+                  isActive
+                    ? "bg-[#1b2a47] border-blue-500/60 text-slate-100 shadow-xs"
+                    : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
+                } ${running && !isActive ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+              >
+                <MessageSquare
+                  className={`w-3 h-3 shrink-0 ${isActive ? "text-sky-400" : "text-slate-500"}`}
+                />
+                {isRenaming ? (
+                  <input
+                    autoFocus
+                    value={renameDraft}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => {
+                      const clean = renameDraft.trim();
+                      if (clean && clean !== s.title) onRenameSession(s.id, clean);
+                      setRenamingId(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        const clean = renameDraft.trim();
+                        if (clean && clean !== s.title) onRenameSession(s.id, clean);
+                        setRenamingId(null);
+                      } else if (e.key === "Escape") {
+                        setRenamingId(null);
+                      }
+                    }}
+                    className="w-24 bg-slate-950 border border-blue-500 rounded px-1 py-0 text-[11px] text-slate-100 focus:outline-none"
+                  />
+                ) : (
+                  <span className="truncate">{s.title}</span>
+                )}
+                {!isRenaming && s.message_count > 0 && (
+                  <span className="text-[9.5px] font-mono px-1 rounded bg-slate-800/90 text-slate-400 shrink-0">
+                    {s.message_count}
+                  </span>
+                )}
+                {!isRenaming && (
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!running) onDeleteSession(s.id);
+                    }}
+                    title={sessions.length <= 1 ? "清空并重置当前会话" : "关闭并删除此会话"}
+                    className={`p-0.5 rounded hover:bg-slate-700/80 hover:text-rose-400 transition shrink-0 disabled:opacity-30 ${
+                      isActive ? "text-slate-400" : "text-slate-600 opacity-0 group-hover:opacity-100"
+                    }`}
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          disabled={running}
+          onClick={onNewSession}
+          title={running ? "AI 回复中，请等待或停止后再新建会话" : "新建独立 AI 会话窗口"}
+          className="shrink-0 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] flex items-center gap-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+        >
+          <Plus className="w-3 h-3" />
+          <span>新建</span>
+        </button>
       </div>
 
       {/* Quick Prompt Chips & Live Token Telemetry HUD */}

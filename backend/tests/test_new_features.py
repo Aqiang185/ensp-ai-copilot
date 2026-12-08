@@ -289,3 +289,59 @@ def test_parse_vrp_ping_and_topo_isolation():
     assert load_chat_history("__test_topo_B")[0]["content"] == "topo B msg"
     clear_persisted_chat_history("__test_topo_A")
     clear_persisted_chat_history("__test_topo_B")
+
+
+def test_multi_chat_sessions_lifecycle():
+    from app.core.persistence import (
+        _sessions_path,
+        clear_persisted_chat_history,
+        create_chat_session,
+        delete_chat_session,
+        get_active_chat_session,
+        load_chat_sessions,
+        rename_chat_session,
+        switch_chat_session,
+        update_chat_session_messages,
+    )
+
+    topo = "__test_multi_sessions"
+    try:
+        store = load_chat_sessions(topo)
+        assert len(store["sessions"]) == 1
+        s1_id = store["active_session_id"]
+
+        # Update messages & auto-title on first message
+        store = update_chat_session_messages(
+            topo,
+            s1_id,
+            [{"role": "user", "content": "配置核心交换机 VLAN 10 和 OSPF"}],
+            auto_title_from="配置核心交换机 VLAN 10 和 OSPF",
+        )
+        assert get_active_chat_session(store)["title"].startswith("配置核心交换机")
+
+        # Create second independent session
+        store, s2 = create_chat_session(topo)
+        assert len(store["sessions"]) == 2
+        assert store["active_session_id"] == s2["id"]
+        assert get_active_chat_session(store)["messages"] == []
+
+        # Rename second session
+        store = rename_chat_session(topo, s2["id"], "故障排查窗口")
+        assert get_active_chat_session(store)["title"] == "故障排查窗口"
+
+        # Switch back to first session and verify history preserved
+        store, s1 = switch_chat_session(topo, s1_id)
+        assert s1 is not None
+        assert len(s1["messages"]) == 1
+
+        # Delete both sessions -> deleting last creates a fresh empty session
+        store = delete_chat_session(topo, s2["id"])
+        assert len(store["sessions"]) == 1
+        store = delete_chat_session(topo, s1_id)
+        assert len(store["sessions"]) == 1
+        assert get_active_chat_session(store)["messages"] == []
+    finally:
+        clear_persisted_chat_history(topo)
+        sp = _sessions_path(topo)
+        if sp.exists():
+            sp.unlink()
