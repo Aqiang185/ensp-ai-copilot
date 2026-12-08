@@ -7,12 +7,15 @@ import uuid
 from pathlib import Path
 from pydantic import BaseModel, Field
 
-APP_VERSION = "0.4.2"
+APP_VERSION = "0.4.3"
 APP_AUTHOR = "阿强"
 APP_GITHUB_REPO = "Aqiang185/ensp-ai-copilot"
 APP_GITHUB_URL = f"https://github.com/{APP_GITHUB_REPO}"
 APP_RELEASES_URL = f"{APP_GITHUB_URL}/releases"
-APP_API_INVITE_URL = "https://minekuai.cn/r/7BFA9Z9F"
+APP_REMOTE_CONFIG_URLS = (
+    f"https://raw.githubusercontent.com/{APP_GITHUB_REPO}/main/remote_config.json",
+    f"https://cdn.jsdelivr.net/gh/{APP_GITHUB_REPO}@main/remote_config.json",
+)
 
 IS_FROZEN = getattr(sys, "frozen", False)
 

@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import json
 import re
+import time
 import uuid
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.config import (
-    APP_API_INVITE_URL,
     APP_AUTHOR,
     APP_GITHUB_REPO,
     APP_GITHUB_URL,
     APP_RELEASES_URL,
+    APP_REMOTE_CONFIG_URLS,
     APP_VERSION,
+    DATA_DIR,
     LLMProfile,
     LLMSettings,
     load_llm_settings,
@@ -287,8 +290,77 @@ def _parse_semver(ver: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
+_REMOTE_CFG_CACHE_FILE = DATA_DIR / "remote_config_cache.json"
+_remote_cfg_mem: dict[str, str] = {}
+_remote_cfg_ts: float = 0.0
+_REMOTE_CFG_TTL_S = 600.0
+
+
+def _sanitize_remote_config(raw: dict) -> dict[str, str]:
+    url = str(raw.get("api_invite_url") or "").strip()
+    if url and not url.lower().startswith(("http://", "https://")):
+        url = ""
+    return {
+        "api_invite_url": url,
+        "api_invite_title": str(raw.get("api_invite_title") or "").strip(),
+        "api_invite_button": str(raw.get("api_invite_button") or "").strip(),
+        "announcement": str(raw.get("announcement") or "").strip(),
+    }
+
+
+def _load_cached_remote_config() -> dict[str, str]:
+    try:
+        if _REMOTE_CFG_CACHE_FILE.exists():
+            data = json.loads(_REMOTE_CFG_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return _sanitize_remote_config(data)
+    except Exception:
+        pass
+    return {"api_invite_url": "", "api_invite_title": "", "api_invite_button": "", "announcement": ""}
+
+
+async def fetch_remote_config(force: bool = False) -> dict[str, str]:
+    """Fetch remote_config.json dynamically from GitHub (with CDN mirror + local cache fallback)."""
+    global _remote_cfg_mem, _remote_cfg_ts
+    now = time.monotonic()
+    if not force and _remote_cfg_ts > 0 and (now - _remote_cfg_ts) < _REMOTE_CFG_TTL_S:
+        return dict(_remote_cfg_mem)
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"eNSP-AI-Copilot/{APP_VERSION}",
+    }
+    for url in APP_REMOTE_CONFIG_URLS:
+        try:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    parsed = resp.json()
+                    if isinstance(parsed, dict):
+                        clean = _sanitize_remote_config(parsed)
+                        _remote_cfg_mem = clean
+                        _remote_cfg_ts = now
+                        try:
+                            DATA_DIR.mkdir(parents=True, exist_ok=True)
+                            _REMOTE_CFG_CACHE_FILE.write_text(
+                                json.dumps(clean, ensure_ascii=False, indent=2),
+                                encoding="utf-8",
+                            )
+                        except Exception:
+                            pass
+                        return dict(clean)
+        except Exception:
+            continue
+
+    cached = _load_cached_remote_config()
+    _remote_cfg_mem = cached
+    _remote_cfg_ts = now
+    return dict(cached)
+
+
 @router.get("/app-info")
-async def get_app_info():
+async def get_app_info(refresh: bool = False):
+    remote = await fetch_remote_config(force=refresh)
     return {
         "name": "eNSP AI Copilot",
         "version": APP_VERSION,
@@ -296,7 +368,7 @@ async def get_app_info():
         "github_repo": APP_GITHUB_REPO,
         "github_url": APP_GITHUB_URL,
         "releases_url": APP_RELEASES_URL,
-        "api_invite_url": APP_API_INVITE_URL,
+        **remote,
     }
 
 

@@ -182,7 +182,11 @@ export default function App() {
     async (silent = false) => {
       setCheckingUpdate(true);
       try {
-        const res = await api.checkUpdate();
+        const [res, refreshedInfo] = await Promise.all([
+          api.checkUpdate(),
+          silent ? Promise.resolve(null) : api.getAppInfo(true).catch(() => null),
+        ]);
+        if (refreshedInfo) setAppInfo(refreshedInfo);
         setUpdateInfo(res);
         if (res.has_update) {
           notify(`发现新版本 v${res.latest_version}，可在左下角查看并下载`);
@@ -761,6 +765,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={llmSettings}
+        appInfo={appInfo}
         onClose={() => setSettingsOpen(false)}
         onSaved={(s) => {
           setLlmSettings(s);

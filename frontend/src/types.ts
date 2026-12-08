@@ -112,6 +112,9 @@ export interface AppInfo {
   github_url: string;
   releases_url: string;
   api_invite_url?: string;
+  api_invite_title?: string;
+  api_invite_button?: string;
+  announcement?: string;
 }
 
 export interface UpdateCheckResult {

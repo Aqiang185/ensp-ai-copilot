@@ -3,8 +3,6 @@ import { X, Save, Plus, GitCompare, Trash2, RotateCcw, Radar, Check, Loader2, Cl
 import type { AppInfo, DeviceInfo, DeviceRole, LLMSettings, NetworkAuditReport, PortScanResult, RemoteModelInfo, SnapshotMeta, UpdateCheckResult } from "../types";
 import { api } from "../api";
 
-const DEFAULT_API_INVITE_URL = "https://minekuai.cn/r/7BFA9Z9F";
-
 /* ---------- Multi-Profile LLM Settings Modal ---------- */
 const PRESETS = [
   { label: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", context_limit: 128000 },
@@ -30,9 +28,10 @@ function fmtCtxLimit(n: number): string {
 export const SettingsModal: React.FC<{
   open: boolean;
   settings: LLMSettings | null;
+  appInfo?: AppInfo | null;
   onClose: () => void;
   onSaved: (s: LLMSettings) => void;
-}> = ({ open, settings, onClose, onSaved }) => {
+}> = ({ open, settings, appInfo, onClose, onSaved }) => {
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [profileName, setProfileName] = useState("默认模型");
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
@@ -277,16 +276,18 @@ export const SettingsModal: React.FC<{
                   </span>
                 )}
               </label>
-              <a
-                href={DEFAULT_API_INVITE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-0.5 transition"
-                title="前往注册获取 API Key"
-              >
-                <span>获取 API Key</span>
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>
+              {appInfo?.api_invite_url && (
+                <a
+                  href={appInfo.api_invite_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-0.5 transition"
+                  title="前往注册获取 API Key"
+                >
+                  <span>{appInfo.api_invite_button || "获取 API Key"}</span>
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              )}
             </div>
             <input
               type="password"
@@ -1298,7 +1299,7 @@ export const AboutUpdateModal: React.FC<{
 }> = ({ open, appInfo, updateInfo, checking, onCheckUpdate, onOpenOnboarding, onClose }) => {
   if (!open) return null;
 
-  const version = appInfo?.version || updateInfo?.current_version || "0.4.2";
+  const version = appInfo?.version || updateInfo?.current_version || "0.4.3";
   const author = appInfo?.author || "阿强";
   const githubUrl = appInfo?.github_url || "https://github.com/Aqiang185/ensp-ai-copilot";
   const releasesUrl = appInfo?.releases_url || `${githubUrl}/releases`;
@@ -1498,7 +1499,9 @@ export const OnboardingModal: React.FC<{
 
   if (!open) return null;
 
-  const inviteUrl = appInfo?.api_invite_url || DEFAULT_API_INVITE_URL;
+  const inviteUrl = (appInfo?.api_invite_url || "").trim();
+  const inviteTitle = appInfo?.api_invite_title || "还没有 API Key？推荐使用兼容中转站快速开通";
+  const inviteBtn = appInfo?.api_invite_button || "立即获取 API";
 
   const handleFetchModels = async () => {
     if (!baseUrl.trim()) {
@@ -1595,25 +1598,27 @@ export const OnboardingModal: React.FC<{
             </div>
           </div>
 
-          {/* API Invite Banner */}
-          <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-1.5 text-amber-300 font-medium">
-                <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                <span>还没有 API Key？推荐使用兼容中转站快速开通</span>
+          {/* API Invite Banner (loaded dynamically from GitHub remote_config.json) */}
+          {inviteUrl && (
+            <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-amber-300 font-medium">
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>{inviteTitle}</span>
+                </div>
+                <div className="text-[11px] text-slate-300 font-mono truncate">{inviteUrl}</div>
               </div>
-              <div className="text-[11px] text-slate-300 font-mono truncate">{inviteUrl}</div>
+              <a
+                href={inviteUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold flex items-center gap-1 transition"
+              >
+                <span>{inviteBtn}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
-            <a
-              href={inviteUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="shrink-0 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold flex items-center gap-1 transition"
-            >
-              <span>立即获取 API</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
+          )}
 
           {/* Quick presets */}
           <div>

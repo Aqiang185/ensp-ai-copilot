@@ -195,7 +195,8 @@ export const api = {
       method: "DELETE",
     }),
 
-  getAppInfo: () => req<AppInfo>("/api/settings/app-info"),
+  getAppInfo: (refresh = false) =>
+    req<AppInfo>(refresh ? "/api/settings/app-info?refresh=true" : "/api/settings/app-info"),
 
   checkUpdate: () => req<UpdateCheckResult>("/api/settings/check-update"),
 };
