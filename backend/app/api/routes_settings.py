@@ -18,6 +18,7 @@ from app.config import (
     save_llm_settings,
 )
 from app.core.agent import _infer_context_limit
+from app.core.prompts import SYSTEM_PROMPT
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -30,6 +31,7 @@ class LLMSettingsUpdate(BaseModel):
     max_agent_turns: int = 12
     context_limit: int = 128000
     auto_approve_config: bool = True
+    system_prompt: str | None = None
 
 
 class ProfileUpsert(BaseModel):
@@ -41,6 +43,7 @@ class ProfileUpsert(BaseModel):
     temperature: float = 0.2
     max_agent_turns: int = 12
     context_limit: int = 128000
+    system_prompt: str | None = None
 
 
 class FetchModelsRequest(BaseModel):
@@ -66,6 +69,8 @@ def _serialize_settings(s: LLMSettings) -> dict:
         "max_agent_turns": s.max_agent_turns,
         "context_limit": s.context_limit,
         "auto_approve_config": s.auto_approve_config,
+        "system_prompt": s.system_prompt,
+        "default_system_prompt": SYSTEM_PROMPT,
         "has_api_key": bool(s.api_key),
         "api_key_masked": _mask_key(s.api_key),
         "active_profile_id": s.active_profile_id,
@@ -124,6 +129,9 @@ async def update_llm_settings(payload: LLMSettingsUpdate):
     if active.id == "default" and not active.name:
         active.name = active.model
     current.auto_approve_config = payload.auto_approve_config
+    if payload.system_prompt is not None:
+        cleaned = payload.system_prompt.strip()
+        current.system_prompt = "" if (not cleaned or cleaned == SYSTEM_PROMPT.strip()) else payload.system_prompt
     save_llm_settings(current)
     return {"saved": True, **_serialize_settings(current)}
 
@@ -156,6 +164,9 @@ async def upsert_profile(payload: ProfileUpsert):
         )
         current.profiles.append(prof)
         current.active_profile_id = prof.id
+    if payload.system_prompt is not None:
+        cleaned = payload.system_prompt.strip()
+        current.system_prompt = "" if (not cleaned or cleaned == SYSTEM_PROMPT.strip()) else payload.system_prompt
     save_llm_settings(current)
     return {"saved": True, **_serialize_settings(current)}
 

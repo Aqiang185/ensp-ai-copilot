@@ -39,6 +39,7 @@ export const SettingsModal: React.FC<{
   const [temperature, setTemperature] = useState(0.2);
   const [maxTurns, setMaxTurns] = useState(12);
   const [contextLimit, setContextLimit] = useState(128000);
+  const [systemPrompt, setSystemPrompt] = useState("");
   const [saving, setSaving] = useState(false);
 
   const [remoteModels, setRemoteModels] = useState<RemoteModelInfo[]>([]);
@@ -73,6 +74,11 @@ export const SettingsModal: React.FC<{
   useEffect(() => {
     if (open && settings) {
       loadProfileIntoForm(settings.active_profile_id);
+      setSystemPrompt(
+        settings.system_prompt && settings.system_prompt.trim()
+          ? settings.system_prompt
+          : settings.default_system_prompt || ""
+      );
     }
   }, [settings, open]);
 
@@ -84,6 +90,9 @@ export const SettingsModal: React.FC<{
     setSaving(true);
     try {
       const safeCtx = Math.max(4096, Math.round(Number(contextLimit) || 128000));
+      const defaultPrompt = (settings?.default_system_prompt || "").trim();
+      const trimmedPrompt = systemPrompt.trim();
+      const promptToSave = !trimmedPrompt || trimmedPrompt === defaultPrompt ? "" : systemPrompt;
       const updated = await api.upsertProfile({
         id: editingId,
         name: profileName.trim() || model.trim(),
@@ -93,6 +102,7 @@ export const SettingsModal: React.FC<{
         temperature,
         max_agent_turns: maxTurns,
         context_limit: safeCtx,
+        system_prompt: promptToSave,
       });
       onSaved(updated);
       onClose();
@@ -162,7 +172,7 @@ export const SettingsModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between shrink-0">
           <h3 className="text-sm font-semibold text-slate-100">多模型 API 配置管理（OpenAI 兼容）</h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
@@ -450,6 +460,50 @@ export const SettingsModal: React.FC<{
               />
             </div>
           </div>
+
+          {/* Custom System Prompt Editor */}
+          {(() => {
+            const defaultPrompt = settings?.default_system_prompt || "";
+            const isCustom = Boolean(defaultPrompt && systemPrompt.trim() !== defaultPrompt.trim());
+            return (
+              <div className="pt-1 border-t border-slate-800/90">
+                <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <label className="text-slate-300 font-medium">系统提示词 (System Prompt)</label>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                        isCustom
+                          ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                          : "bg-slate-800 border-slate-700 text-slate-400"
+                      }`}
+                    >
+                      {isCustom ? "已自定义" : "默认"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isCustom}
+                    onClick={() => setSystemPrompt(defaultPrompt)}
+                    title="一键恢复内置默认的华为 VRP 工程规范提示词"
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition text-[11px]"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    一键恢复默认
+                  </button>
+                </div>
+                <textarea
+                  rows={6}
+                  value={systemPrompt}
+                  onChange={(e) => setSystemPrompt(e.target.value)}
+                  placeholder="留空则使用内置默认的华为 VRP 自动化配置专家提示词..."
+                  className="w-full rounded-md bg-slate-900 border border-slate-700 px-2.5 py-2 text-[11.5px] leading-relaxed text-slate-100 font-sans resize-y focus:border-blue-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[10.5px] text-slate-500">
+                  全局生效（切换模型方案时保留）；清空或点击「一键恢复默认」保存即可还原为内置默认规范。
+                </p>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="px-4 py-3 border-t border-slate-700 flex justify-end gap-2 shrink-0">

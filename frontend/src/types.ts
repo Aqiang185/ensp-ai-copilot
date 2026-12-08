@@ -90,6 +90,8 @@ export interface LLMSettings {
   max_agent_turns: number;
   context_limit: number;
   auto_approve_config: boolean;
+  system_prompt: string;
+  default_system_prompt: string;
   has_api_key: boolean;
   api_key_masked: string;
   active_profile_id: string;

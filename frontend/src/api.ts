@@ -153,6 +153,7 @@ export const api = {
     max_agent_turns: number;
     context_limit?: number;
     auto_approve_config: boolean;
+    system_prompt?: string;
   }) =>
     req<LLMSettings & { saved: boolean }>("/api/settings/llm", {
       method: "PUT",
@@ -169,6 +170,7 @@ export const api = {
     temperature: number;
     max_agent_turns: number;
     context_limit?: number;
+    system_prompt?: string;
   }) =>
     req<LLMSettings & { saved: boolean }>("/api/settings/llm/profiles", {
       method: "POST",

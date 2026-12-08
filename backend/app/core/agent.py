@@ -437,7 +437,8 @@ class EnspAgentOrchestrator:
         session_usage: dict[str, int] | None = None,
     ) -> str:
         client = self._get_client()
-        sys_prompt = SYSTEM_PROMPT + (DEEP_MODE_ADDON if mode == "deep" else SIMPLE_MODE_ADDON)
+        base_sys_prompt = (self.settings.system_prompt or "").strip() or SYSTEM_PROMPT
+        sys_prompt = base_sys_prompt + "\n" + (DEEP_MODE_ADDON if mode == "deep" else SIMPLE_MODE_ADDON)
         max_turns = self.settings.max_agent_turns if mode == "deep" else min(6, self.settings.max_agent_turns)
         context_limit = (
             self.settings.context_limit

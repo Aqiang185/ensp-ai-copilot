@@ -130,6 +130,21 @@ async def test_app_info_and_semver_parser():
     assert _parse_semver("0.4.2") == _parse_semver("v0.4.2")
 
 
+def test_custom_system_prompt_serialization():
+    from app.api.routes_settings import _serialize_settings
+    from app.core.prompts import SYSTEM_PROMPT
+
+    s_default = LLMSettings().ensure_profiles()
+    ser_def = _serialize_settings(s_default)
+    assert ser_def["system_prompt"] == ""
+    assert ser_def["default_system_prompt"] == SYSTEM_PROMPT
+
+    s_custom = LLMSettings(system_prompt="你是自定义华为数通助手").ensure_profiles()
+    ser_custom = _serialize_settings(s_custom)
+    assert ser_custom["system_prompt"] == "你是自定义华为数通助手"
+    assert ser_custom["default_system_prompt"] == SYSTEM_PROMPT
+
+
 @pytest.mark.asyncio
 async def test_mcp_server_jsonrpc_handshake():
     srv = EnspMcpServer()

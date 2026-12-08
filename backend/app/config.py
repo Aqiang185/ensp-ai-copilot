@@ -59,6 +59,7 @@ class LLMSettings(BaseModel):
     max_agent_turns: int = 12
     context_limit: int = 128000
     auto_approve_config: bool = True
+    system_prompt: str = ""
     active_profile_id: str = "default"
     profiles: list[LLMProfile] = Field(default_factory=list)
 
