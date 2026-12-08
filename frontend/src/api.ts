@@ -106,6 +106,11 @@ export const api = {
 
   connectDevice: (id: string) => req<DeviceInfo>(`/api/devices/${id}/connect`, { method: "POST" }),
 
+  wakeupDevice: (id: string, forceReconnect = true) =>
+    req<DeviceInfo>(`/api/devices/${id}/wakeup?force_reconnect=${forceReconnect ? "true" : "false"}`, {
+      method: "POST",
+    }),
+
   disconnectDevice: (id: string) => req<DeviceInfo>(`/api/devices/${id}/disconnect`, { method: "POST" }),
 
   connectAll: () =>

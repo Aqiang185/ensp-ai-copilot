@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -122,7 +123,22 @@ class SessionPool:
         if not sess:
             sess = VrpTelnetSession(dev)
             self._sessions[device_id] = sess
-        await sess.connect()
+        if sess.connected:
+            # Already marked connected: actively probe & wake (auto-reconnects if socket froze)
+            await sess.wakeup(force_reconnect=False)
+        else:
+            await sess.connect()
+        return dev
+
+    async def wakeup_device(self, device_id: str, force_reconnect: bool = False) -> DeviceInfo:
+        dev = self.get_device(device_id)
+        if not dev:
+            raise KeyError(f"未找到设备 {device_id}")
+        sess = self._sessions.get(device_id)
+        if not sess:
+            sess = VrpTelnetSession(dev)
+            self._sessions[device_id] = sess
+        await sess.wakeup(force_reconnect=force_reconnect)
         return dev
 
     async def disconnect_device(self, device_id: str) -> DeviceInfo | None:
@@ -133,15 +149,22 @@ class SessionPool:
         return dev
 
     async def connect_all(self) -> dict[str, Any]:
-        results: list[dict[str, Any]] = []
-        for dev in self.topology.devices:
-            if not dev.cli_capable:
-                continue
-            try:
-                await self.connect_device(dev.id)
-                results.append({"id": dev.id, "name": dev.name, "connected": True, "error": None})
-            except Exception as exc:
-                results.append({"id": dev.id, "name": dev.name, "connected": False, "error": str(exc)})
+        """Connect/wake CLI devices with bounded staggered concurrency (4 at a time) so large labs don't freeze eNSP."""
+        cli_devs = [d for d in self.topology.devices if d.cli_capable]
+        sem = asyncio.Semaphore(4)
+
+        async def _connect_one(idx: int, dev: DeviceInfo) -> dict[str, Any]:
+            # Gentle stagger avoids bursting all eNSP serial bridges at the exact same millisecond
+            if idx > 0:
+                await asyncio.sleep(min(0.12 * idx, 0.8))
+            async with sem:
+                try:
+                    await self.connect_device(dev.id)
+                    return {"id": dev.id, "name": dev.name, "connected": True, "error": None}
+                except Exception as exc:
+                    return {"id": dev.id, "name": dev.name, "connected": False, "error": str(exc)}
+
+        results = list(await asyncio.gather(*[_connect_one(i, d) for i, d in enumerate(cli_devs)]))
         return {"results": results}
 
     async def disconnect_all(self) -> None:

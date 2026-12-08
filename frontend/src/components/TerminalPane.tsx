@@ -32,6 +32,7 @@ interface Props {
   device: DeviceInfo | null;
   onSelectDevice: (id: string) => void;
   onConnect: (dev: DeviceInfo) => void;
+  onWakeup: (dev: DeviceInfo) => void;
   onCollectConfig: (dev: DeviceInfo) => void;
   onOpenSnapshots: (dev: DeviceInfo) => void;
 }
@@ -50,6 +51,7 @@ export const TerminalPane: React.FC<Props> = ({
   device,
   onSelectDevice,
   onConnect,
+  onWakeup,
   onCollectConfig,
   onOpenSnapshots,
 }) => {
@@ -308,9 +310,9 @@ export const TerminalPane: React.FC<Props> = ({
                 快照 Diff
               </button>
               <button
-                onClick={() => onConnect(device)}
-                className="p-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer transition"
-                title="重连"
+                onClick={() => onWakeup(device)}
+                className="p-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-emerald-300 border border-slate-700 cursor-pointer transition"
+                title="唤醒 / 强制重连此设备 Console（解决 eNSP 长时间闲置假死）"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>

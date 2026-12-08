@@ -600,6 +600,18 @@ export default function App() {
     }
   };
 
+  const handleWakeupDevice = async (dev: DeviceInfo) => {
+    try {
+      notify(`正在唤醒并重连 ${dev.name}...`);
+      await api.wakeupDevice(dev.id, true);
+      await refreshDevices();
+      notify(`${dev.name} Console 已唤醒就绪`);
+    } catch (e) {
+      notify(`${dev.name} 唤醒失败: ${(e as Error).message}`);
+      await refreshDevices();
+    }
+  };
+
   const handleDeleteDevice = async (dev: DeviceInfo) => {
     await api.deleteDevice(dev.id);
     await refreshDevices();
@@ -750,6 +762,7 @@ export default function App() {
         device={selectedDevice}
         onSelectDevice={setSelectedId}
         onConnect={handleToggleConnect}
+        onWakeup={handleWakeupDevice}
         onCollectConfig={handleCollectConfig}
         onOpenSnapshots={(dev) => setSnapshotDevice(dev)}
       />

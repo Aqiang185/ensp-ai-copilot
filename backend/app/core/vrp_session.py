@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import socket
 import time
 from collections import deque
 
@@ -14,6 +15,7 @@ DO = 253
 WONT = 252
 WILL = 251
 SB = 250
+NOP = 241
 SE = 240
 OPT_ECHO = 1
 OPT_SGA = 3
@@ -127,6 +129,7 @@ class VrpTelnetSession:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._read_task: asyncio.Task[None] | None = None
+        self._keepalive_task: asyncio.Task[None] | None = None
         self._exec_lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[str]] = set()
         self._history: deque[str] = deque(maxlen=500)
@@ -136,6 +139,8 @@ class VrpTelnetSession:
         self._busy_by_ai = False
         self._current_view = ""
         self._pagination_disabled = False
+        self._last_rx_ts: float = 0.0
+        self._last_tx_ts: float = 0.0
 
     @property
     def connected(self) -> bool:
@@ -230,6 +235,7 @@ class VrpTelnetSession:
                     self._writer.write(reply)
                     await self._writer.drain()
                 if payload:
+                    self._last_rx_ts = time.monotonic()
                     text = payload.decode("utf-8", errors="replace")
                     self._broadcast(text)
                     prompt = extract_active_prompt(strip_ansi(self._wait_buffer[-512:]))
@@ -245,43 +251,95 @@ class VrpTelnetSession:
             self.device.connected = False
             self._data_event.set()
 
-    async def connect(self, timeout: float = 8.0) -> None:
-        if self._connected:
-            return
+    async def _keepalive_loop(self) -> None:
+        """Send periodic RFC-854 Telnet NOP bytes while idle to prevent eNSP console sleep/half-open sockets."""
+        try:
+            while self._connected:
+                await asyncio.sleep(30.0)
+                if not self._connected or not self._writer or self._writer.is_closing():
+                    break
+                if self._busy_by_ai or self._exec_lock.locked():
+                    continue
+                idle_s = time.monotonic() - max(self._last_rx_ts, self._last_tx_ts)
+                if idle_s >= 40.0:
+                    try:
+                        # RFC-854 Telnet NOP keeps TCP & eNSP console bridge alive without printing anything
+                        self._writer.write(bytes([IAC, NOP]))
+                        await self._writer.drain()
+                        self._last_tx_ts = time.monotonic()
+                    except Exception:
+                        # Socket died silently; mark disconnected so next operation auto-reconnects
+                        self._connected = False
+                        self.device.connected = False
+                        break
+        except asyncio.CancelledError:
+            pass
+
+    async def _connect_socket_and_wake(self, timeout: float = 10.0) -> bool:
+        """Open TCP socket, start reader & keepalive, and wake the Huawei VRP Console (lock-free helper)."""
         try:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(self.device.host, self.device.port),
                 timeout=timeout,
             )
+            sock = self._writer.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                except Exception:
+                    pass
         except Exception as exc:
             self.device.connected = False
             self.device.last_error = f"连接失败 ({self.device.host}:{self.device.port}): {exc}"
             raise ConnectionError(self.device.last_error) from exc
 
+        now = time.monotonic()
         self._connected = True
         self.device.connected = True
         self.device.last_error = None
         self._wait_buffer = ""
+        self._current_view = ""
+        self.device.current_view = ""
         self._pagination_disabled = False
+        self._last_rx_ts = now
+        self._last_tx_ts = now
         self._read_task = asyncio.create_task(self._read_loop())
+        self._keepalive_task = asyncio.create_task(self._keepalive_loop())
 
-        # Single CR wakes Huawei VRP Console without triggering double prompts
+        # Brief settle pause prevents eNSP's local Telnet bridge from swallowing the very first CR
+        await asyncio.sleep(0.12)
         await self._write_raw("\r")
-        await self._wait_for_initial_prompt(timeout=min(timeout, 5.0))
-        await self._disable_pagination()
+        got_prompt = await self._wait_for_initial_prompt(timeout=min(timeout, 8.0))
+        if not got_prompt and self._connected:
+            # Force-break any stuck partial input or stale ---- More ---- page and retry wakeup
+            await self._write_raw("\x03\r")
+            got_prompt = await self._wait_for_initial_prompt(timeout=3.0)
+        return got_prompt
+
+    async def connect(self, timeout: float = 10.0) -> None:
+        if self._connected:
+            return
+        async with self._exec_lock:
+            if self._connected:
+                return
+            await self._connect_socket_and_wake(timeout=timeout)
+            await self._disable_pagination_locked()
 
     async def disconnect(self) -> None:
         self._connected = False
         self.device.connected = False
         self._busy_by_ai = False
         self.device.busy_by_ai = False
-        if self._read_task:
-            self._read_task.cancel()
-            try:
-                await self._read_task
-            except Exception:
-                pass
-            self._read_task = None
+        for task_attr in ("_keepalive_task", "_read_task"):
+            task = getattr(self, task_attr, None)
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except Exception:
+                    pass
+                setattr(self, task_attr, None)
         if self._writer:
             try:
                 self._writer.close()
@@ -296,6 +354,56 @@ class VrpTelnetSession:
             raise ConnectionError(f"设备 {self.device.name} 未连接")
         self._writer.write(text.encode("utf-8"))
         await self._writer.drain()
+        self._last_tx_ts = time.monotonic()
+
+    async def wakeup(self, force_reconnect: bool = False) -> bool:
+        """Actively wake a sleepy eNSP console or transparently reconnect if the socket is frozen."""
+        async with self._exec_lock:
+            return await self._ensure_awake_locked(force_probe=True, force_reconnect=force_reconnect)
+
+    async def _ensure_awake_locked(self, force_probe: bool = False, force_reconnect: bool = False) -> bool:
+        """Must be called while holding self._exec_lock. Never re-acquires self._exec_lock."""
+        if force_reconnect or not self._connected or not self._writer or self._writer.is_closing():
+            await self.disconnect()
+            await self._connect_socket_and_wake(timeout=10.0)
+            await self._disable_pagination_locked()
+            return bool(self._current_view)
+
+        idle_rx = time.monotonic() - self._last_rx_ts
+        needs_probe = force_probe or (not self._current_view) or (idle_rx >= 20.0)
+        if not needs_probe:
+            return True
+
+        # Probe sleepy console with a single CR and check if we get a live prompt
+        self._wait_buffer = ""
+        self._data_event.clear()
+        try:
+            await self._write_raw("\r")
+        except Exception:
+            await self.disconnect()
+            await self._connect_socket_and_wake(timeout=10.0)
+            await self._disable_pagination_locked()
+            return bool(self._current_view)
+
+        got = await self._wait_for_initial_prompt(timeout=2.2)
+        if got:
+            return True
+
+        # Second stage: try exiting stale ---- More ---- or Ctrl+C interrupt
+        clean = strip_ansi(self._wait_buffer)
+        if MORE_PROMPT_RE.search(clean[-120:]):
+            await self._write_raw("q\r")
+        else:
+            await self._write_raw("\x03\r")
+        got = await self._wait_for_initial_prompt(timeout=2.0)
+        if got:
+            return True
+
+        # Final stage: eNSP serial socket is half-open/frozen -> transparent reconnect!
+        await self.disconnect()
+        await self._connect_socket_and_wake(timeout=10.0)
+        await self._disable_pagination_locked()
+        return bool(self._current_view)
 
     async def send_user_input(self, data: str) -> None:
         """Send manual keystrokes from xterm.js when AI is not holding the session."""
@@ -314,13 +422,15 @@ class VrpTelnetSession:
         self._wait_buffer = ""
         self._data_event.clear()
 
-    async def _wait_for_initial_prompt(self, timeout: float = 8.0) -> None:
+    async def _wait_for_initial_prompt(self, timeout: float = 8.0) -> bool:
         """
         Wait for initial VRP prompt, transparently handling:
-          - Standard S3700/S5700/AR2240 Console wakeup (<Huawei>)
+          - Standard S3700/S5700/AR2240 Console wakeup (<Huawei>) & Please Press ENTER
+          - Stale ---- More ---- pagination left over from prior sessions
           - Huawei USG6000V firewall login (admin / Admin@123) and first-login password change prompt
         """
-        deadline = time.monotonic() + timeout
+        start = time.monotonic()
+        deadline = start + timeout
         sent_enter = 0
         auth_scan_pos = 0
         default_user = self.device.username or "admin"
@@ -334,7 +444,14 @@ class VrpTelnetSession:
             if prompt:
                 self._current_view = prompt
                 self.device.current_view = prompt
-                return
+                return True
+
+            if MORE_PROMPT_RE.search(clean[-120:]):
+                self._wait_buffer = MORE_PROMPT_RE.sub("", self._wait_buffer)
+                await self._write_raw("q\r")
+                self._data_event.clear()
+                await asyncio.sleep(0.12)
+                continue
 
             unscanned = clean[auth_scan_pos:]
             tail_lines = [ln.strip() for ln in unscanned.splitlines() if ln.strip()]
@@ -378,32 +495,41 @@ class VrpTelnetSession:
             if PRESS_ENTER_RE.search(unscanned):
                 auth_scan_pos = len(clean)
                 await self._write_raw("\r")
+                self._data_event.clear()
+                await asyncio.sleep(0.15)
+                continue
 
-            if sent_enter < 2 and time.monotonic() > deadline - timeout + 1.0 * (sent_enter + 1):
-                await self._write_raw("\r")
+            elapsed = time.monotonic() - start
+            if sent_enter < 5 and elapsed > 0.75 * (sent_enter + 1):
+                await self._write_raw("\x03\r" if sent_enter == 2 else "\r")
                 sent_enter += 1
             self._data_event.clear()
             try:
-                await asyncio.wait_for(self._data_event.wait(), timeout=0.35)
+                await asyncio.wait_for(self._data_event.wait(), timeout=0.3)
             except asyncio.TimeoutError:
                 pass
+        return False
 
-    async def _disable_pagination(self) -> None:
+    async def _disable_pagination_locked(self) -> None:
         if self._pagination_disabled or not self._connected:
             return
         try:
             # Suppress async syslog banners on console so they don't interleave with CLI prompts
             if self._current_view.startswith("<"):
-                await self.execute_command("undo terminal monitor", timeout=3.0, by_ai=False, expect_user_view=True)
-            res = await self.execute_command("screen-length 0 temporary", timeout=4.0, by_ai=False)
+                await self._execute_command_locked(
+                    "undo terminal monitor", timeout=3.0, by_ai=False, expect_user_view=True, _skip_wakeup=True
+                )
+            res = await self._execute_command_locked(
+                "screen-length 0 temporary", timeout=4.0, by_ai=False, _skip_wakeup=True
+            )
             if not res.has_error:
                 self._pagination_disabled = True
                 return
             if self._current_view.startswith("<"):
-                await self.execute_command("system-view", timeout=4.0, by_ai=False)
-                await self.execute_command("user-interface console 0", timeout=4.0, by_ai=False)
-                await self.execute_command("screen-length 0", timeout=4.0, by_ai=False)
-                await self.execute_command("return", timeout=4.0, by_ai=False)
+                await self._execute_command_locked("system-view", timeout=4.0, by_ai=False, _skip_wakeup=True)
+                await self._execute_command_locked("user-interface console 0", timeout=4.0, by_ai=False, _skip_wakeup=True)
+                await self._execute_command_locked("screen-length 0", timeout=4.0, by_ai=False, _skip_wakeup=True)
+                await self._execute_command_locked("return", timeout=4.0, by_ai=False, _skip_wakeup=True)
                 self._pagination_disabled = True
         except Exception:
             pass
@@ -416,9 +542,31 @@ class VrpTelnetSession:
         by_ai: bool = True,
         expect_user_view: bool = False,
         cancel_event: asyncio.Event | None = None,
+        _skip_wakeup: bool = False,
     ) -> CommandResult:
         """Execute a single CLI command and wait for the next VRP prompt."""
         async with self._exec_lock:
+            return await self._execute_command_locked(
+                command=command,
+                timeout=timeout,
+                auto_confirm=auto_confirm,
+                by_ai=by_ai,
+                expect_user_view=expect_user_view,
+                cancel_event=cancel_event,
+                _skip_wakeup=_skip_wakeup,
+            )
+
+    async def _execute_command_locked(
+        self,
+        command: str,
+        timeout: float = 15.0,
+        auto_confirm: bool = False,
+        by_ai: bool = True,
+        expect_user_view: bool = False,
+        cancel_event: asyncio.Event | None = None,
+        _skip_wakeup: bool = False,
+    ) -> CommandResult:
+        if True:
             if not self._connected:
                 raise ConnectionError(f"设备 {self.device.name} 未连接")
 
@@ -429,6 +577,10 @@ class VrpTelnetSession:
             t0 = time.monotonic()
             cmd_clean = command.strip()
             try:
+                # Auto-wake sleepy or idle eNSP console (and reconnect transparently if frozen)
+                if not _skip_wakeup:
+                    await self._ensure_awake_locked(force_probe=False, force_reconnect=False)
+
                 await self._drain_stale()
                 # Send single CR ('\r') — Huawei eNSP Console treats '\r\n' as two Enters!
                 await self._write_raw(cmd_clean + "\r")
@@ -437,13 +589,27 @@ class VrpTelnetSession:
                 yn_handled = 0
                 fn_handled = 0
                 more_count = 0
+                enter_wake_count = 0
                 prompt_scan_pos = 0
+                re_sent_after_wake = False
 
                 while time.monotonic() < deadline and self._connected:
                     if cancel_event and cancel_event.is_set():
                         raise asyncio.CancelledError("用户停止执行")
 
                     clean = strip_ansi(self._wait_buffer)
+
+                    # 0. Handle unexpected Console sleep prompt (Please Press ENTER) mid-command
+                    if PRESS_ENTER_RE.search(clean[prompt_scan_pos:]) and enter_wake_count < 3:
+                        enter_wake_count += 1
+                        prompt_scan_pos = len(clean)
+                        await self._write_raw("\r")
+                        self._data_event.clear()
+                        await asyncio.sleep(0.25)
+                        if not re_sent_after_wake and cmd_clean:
+                            re_sent_after_wake = True
+                            await self._write_raw(cmd_clean + "\r")
+                        continue
 
                     # 1. Handle pagination ---- More ----
                     if MORE_PROMPT_RE.search(clean[-120:]):

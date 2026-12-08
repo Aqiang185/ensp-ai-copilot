@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -57,6 +58,13 @@ async def terminal_ws(websocket: WebSocket, device_id: str):
             pass
 
     forward_task = asyncio.create_task(forward_output())
+
+    # Gently auto-wake a sleepy/idle eNSP Console when opening its terminal tab
+    if sess.connected and not sess.busy_by_ai and (
+        not sess.current_view or (time.monotonic() - sess._last_rx_ts >= 20.0)
+    ):
+        asyncio.create_task(sess.wakeup(force_reconnect=False))
+
     try:
         while True:
             msg = await websocket.receive_json()

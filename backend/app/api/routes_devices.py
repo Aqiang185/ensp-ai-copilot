@@ -113,6 +113,18 @@ async def disconnect_device(device_id: str):
     return dev.model_dump()
 
 
+@router.post("/{device_id}/wakeup")
+async def wakeup_device(device_id: str, force_reconnect: bool = True):
+    """Actively wake a sleepy/frozen eNSP Console session (optionally force-reconnecting TCP)."""
+    try:
+        dev = await session_pool.wakeup_device(device_id, force_reconnect=force_reconnect)
+        return dev.model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, ConnectionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/{device_id}/config")
 async def collect_device_config(device_id: str):
     sess = session_pool.get_session(device_id)

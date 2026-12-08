@@ -119,3 +119,66 @@ def test_snapshot_sanitizes_windows_illegal_colon():
     assert loaded.device_name == "LSW6(S3700:2002)"
     listed = list_snapshots("LSW6(S3700:2002)")
     assert any(s.id == meta.id for s in listed)
+
+
+@pytest.mark.asyncio
+async def test_vrp_sleepy_console_auto_wakeup_and_reconnect():
+    import asyncio
+
+    conn_count = 0
+    freeze_first_conn = False
+
+    async def sleepy_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        nonlocal conn_count
+        conn_count += 1
+        my_id = conn_count
+        cr_seen = 0
+        try:
+            while True:
+                data = await reader.read(1024)
+                if not data:
+                    break
+                if my_id == 1 and freeze_first_conn:
+                    # Simulate a frozen/half-open eNSP serial socket that swallows bytes silently
+                    continue
+                text = data.decode("utf-8", errors="ignore")
+                if "\r" in text or "\n" in text:
+                    cr_seen += 1
+                    if my_id == 1 and cr_seen == 1:
+                        # First CR wakes sleepy console to "Please Press ENTER."
+                        writer.write(b"\r\nUser interface con0 is available\r\n\r\nPlease Press ENTER.")
+                    elif "display clock" in text:
+                        writer.write(b"\r\n2026-12-08 09:45:00\r\n<SleepySW>")
+                    else:
+                        writer.write(b"\r\n<SleepySW>")
+                    await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    srv = await asyncio.start_server(sleepy_handler, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    dev = DeviceInfo(id="sleepy-1", name="SleepySW", model="S5700", host="127.0.0.1", port=port)
+    sess = VrpTelnetSession(dev)
+    try:
+        # 1. Connect handles "Please Press ENTER." automatically without hanging
+        await sess.connect(timeout=6.0)
+        assert sess.connected is True
+        assert sess.current_view == "<SleepySW>"
+
+        # 2. Simulate long idle (>20s) + frozen socket on conn #1 -> execute_command auto-reconnects!
+        freeze_first_conn = True
+        sess._last_rx_ts -= 30.0
+        res = await sess.execute_command("display clock", timeout=8.0, expect_user_view=True)
+        assert conn_count >= 2
+        assert "2026-12-08" in res.raw_output
+        assert sess.current_view == "<SleepySW>"
+    finally:
+        await sess.disconnect()
+        srv.close()
+        await srv.wait_closed()
