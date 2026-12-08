@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.config import (
+    APP_API_INVITE_URL,
     APP_AUTHOR,
     APP_GITHUB_REPO,
     APP_GITHUB_URL,
@@ -295,6 +296,7 @@ async def get_app_info():
         "github_repo": APP_GITHUB_REPO,
         "github_url": APP_GITHUB_URL,
         "releases_url": APP_RELEASES_URL,
+        "api_invite_url": APP_API_INVITE_URL,
     }
 
 

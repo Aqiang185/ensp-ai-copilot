@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { X, Save, Plus, GitCompare, Trash2, RotateCcw, Radar, Check, Loader2, ClipboardCheck, AlertTriangle, CheckCircle2, XCircle, Wrench, RefreshCw, Search, ChevronDown, ExternalLink, Download, ArrowUpCircle } from "lucide-react";
+import { X, Save, Plus, GitCompare, Trash2, RotateCcw, Radar, Check, Loader2, ClipboardCheck, AlertTriangle, CheckCircle2, XCircle, Wrench, RefreshCw, Search, ChevronDown, ExternalLink, Download, ArrowUpCircle, Sparkles, KeyRound } from "lucide-react";
 import type { AppInfo, DeviceInfo, DeviceRole, LLMSettings, NetworkAuditReport, PortScanResult, RemoteModelInfo, SnapshotMeta, UpdateCheckResult } from "../types";
 import { api } from "../api";
+
+const DEFAULT_API_INVITE_URL = "https://minekuai.cn/r/7BFA9Z9F";
 
 /* ---------- Multi-Profile LLM Settings Modal ---------- */
 const PRESETS = [
@@ -266,14 +268,26 @@ export const SettingsModal: React.FC<{
           </div>
 
           <div>
-            <label className="text-slate-300 block mb-1">
-              API Key{" "}
-              {currentProfile?.has_api_key && (
-                <span className="text-emerald-400 font-mono">
-                  （已配置: {currentProfile.api_key_masked}，留空保持不变）
-                </span>
-              )}
-            </label>
+            <div className="flex items-center justify-between mb-1 gap-2">
+              <label className="text-slate-300">
+                API Key{" "}
+                {currentProfile?.has_api_key && (
+                  <span className="text-emerald-400 font-mono">
+                    （已配置: {currentProfile.api_key_masked}，留空保持不变）
+                  </span>
+                )}
+              </label>
+              <a
+                href={DEFAULT_API_INVITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-0.5 transition"
+                title="前往注册获取 API Key"
+              >
+                <span>获取 API Key</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
             <input
               type="password"
               value={apiKey}
@@ -1279,8 +1293,9 @@ export const AboutUpdateModal: React.FC<{
   updateInfo: UpdateCheckResult | null;
   checking: boolean;
   onCheckUpdate: () => void;
+  onOpenOnboarding?: () => void;
   onClose: () => void;
-}> = ({ open, appInfo, updateInfo, checking, onCheckUpdate, onClose }) => {
+}> = ({ open, appInfo, updateInfo, checking, onCheckUpdate, onOpenOnboarding, onClose }) => {
   if (!open) return null;
 
   const version = appInfo?.version || updateInfo?.current_version || "0.4.2";
@@ -1413,21 +1428,351 @@ export const AboutUpdateModal: React.FC<{
           </div>
         </div>
 
-        <div className="px-4 py-3 border-t border-slate-700 flex items-center justify-between">
-          <a
-            href={releasesUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1 transition"
-          >
-            查看全部历史版本
-            <ExternalLink className="w-3 h-3" />
-          </a>
+        <div className="px-4 py-3 border-t border-slate-700 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <a
+              href={releasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1 transition"
+            >
+              历史版本
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={onOpenOnboarding}
+                className="text-xs text-slate-400 hover:text-amber-300 cursor-pointer transition"
+              >
+                初始化引导
+              </button>
+            )}
+          </div>
           <button
             onClick={onClose}
             className="px-3.5 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
           >
             关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- First-Run Onboarding Setup Wizard Modal ---------- */
+export const OnboardingModal: React.FC<{
+  open: boolean;
+  settings: LLMSettings | null;
+  appInfo: AppInfo | null;
+  onCompleted: (s: LLMSettings) => void;
+  onSkip: () => void;
+}> = ({ open, settings, appInfo, onCompleted, onSkip }) => {
+  const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("deepseek-chat");
+  const [contextLimit, setContextLimit] = useState(128000);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [remoteModels, setRemoteModels] = useState<RemoteModelInfo[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [modelListOpen, setModelListOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+
+  useEffect(() => {
+    if (open && settings) {
+      setBaseUrl(settings.base_url || "https://api.deepseek.com/v1");
+      setModel(settings.model || "deepseek-chat");
+      setContextLimit(settings.context_limit || 128000);
+      setApiKey("");
+      setSaveError(null);
+      setFetchError(null);
+      setRemoteModels([]);
+      setModelListOpen(false);
+      setModelSearch("");
+    }
+  }, [open, settings]);
+
+  if (!open) return null;
+
+  const inviteUrl = appInfo?.api_invite_url || DEFAULT_API_INVITE_URL;
+
+  const handleFetchModels = async () => {
+    if (!baseUrl.trim()) {
+      setFetchError("请先填写 API Base URL");
+      return;
+    }
+    setFetchingModels(true);
+    setFetchError(null);
+    try {
+      const res = await api.fetchModels({
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim() || undefined,
+        profile_id: settings?.active_profile_id,
+      });
+      setRemoteModels(res.models || []);
+      setModelSearch("");
+      setModelListOpen(true);
+      if (!res.models || res.models.length === 0) {
+        setFetchError("接口返回成功，但模型列表为空");
+      }
+    } catch (e) {
+      setFetchError((e as Error).message || "获取模型列表失败");
+      setModelListOpen(false);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!baseUrl.trim() || !model.trim()) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await api.upsertProfile({
+        id: settings?.active_profile_id || "default",
+        name: model.trim(),
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim() || undefined,
+        model: model.trim(),
+        temperature: settings?.temperature ?? 0.2,
+        max_agent_turns: settings?.max_agent_turns ?? 16,
+        context_limit: Math.max(4096, Math.round(Number(contextLimit) || 128000)),
+      });
+      onCompleted(updated);
+    } catch (e) {
+      setSaveError((e as Error).message || "保存配置失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const filteredModels = modelSearch.trim()
+    ? remoteModels.filter((m) =>
+        m.id.toLowerCase().includes(modelSearch.trim().toLowerCase()) ||
+        (m.owned_by || "").toLowerCase().includes(modelSearch.trim().toLowerCase())
+      )
+    : remoteModels;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-xl max-h-[92vh] flex flex-col rounded-xl bg-[#162036] border border-slate-700 shadow-2xl overflow-hidden">
+        {/* Hero Header */}
+        <div className="px-5 py-4 border-b border-slate-700/80 bg-gradient-to-r from-[#172542] via-[#162036] to-[#132238] flex items-start justify-between gap-3 shrink-0">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                欢迎使用 eNSP AI Copilot · 初始化配置引导
+              </h3>
+            </div>
+            <p className="text-[11.5px] text-slate-400">
+              只需 1 分钟配置好大模型 API，即可自动解析华为 eNSP `.topo` 拓扑、下发 VRP 配置并全网验收。
+            </p>
+          </div>
+          <button onClick={onSkip} className="text-slate-400 hover:text-slate-200 cursor-pointer" title="暂时跳过">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+          {/* Quick 3-step guide strip */}
+          <div className="grid grid-cols-3 gap-2">
+            <div className="rounded-lg bg-blue-600/15 border border-blue-500/40 px-2.5 py-2">
+              <div className="text-[10.5px] font-semibold text-sky-300">第 1 步 · 配置模型 API</div>
+              <div className="text-[10.5px] text-slate-400 mt-0.5">填写任意 OpenAI 兼容接口</div>
+            </div>
+            <div className="rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10.5px] font-semibold text-slate-200">第 2 步 · 上传 .topo 拓扑</div>
+              <div className="text-[10.5px] text-slate-400 mt-0.5">先在 eNSP 中启动实验设备</div>
+            </div>
+            <div className="rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10.5px] font-semibold text-slate-200">第 3 步 · 全连并开始对话</div>
+              <div className="text-[10.5px] text-slate-400 mt-0.5">支持自动配置与全网验收</div>
+            </div>
+          </div>
+
+          {/* API Invite Banner */}
+          <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-amber-300 font-medium">
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>还没有 API Key？推荐使用兼容中转站快速开通</span>
+              </div>
+              <div className="text-[11px] text-slate-300 font-mono truncate">{inviteUrl}</div>
+            </div>
+            <a
+              href={inviteUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold flex items-center gap-1 transition"
+            >
+              <span>立即获取 API</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          {/* Quick presets */}
+          <div>
+            <span className="text-slate-400 block mb-1.5">常用接口快速预设（也支持任意自定义中转站）</span>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => {
+                    setBaseUrl(p.base_url);
+                    setModel(p.model);
+                    setContextLimit(p.context_limit);
+                    setFetchError(null);
+                    setRemoteModels([]);
+                    setModelListOpen(false);
+                  }}
+                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer transition"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Base URL + API Key + Model */}
+          <div className="space-y-3">
+            <div>
+              <label className="text-slate-300 block mb-1">API Base URL</label>
+              <input
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="例如 https://api.deepseek.com/v1"
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 font-mono text-[11.5px] focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="text-slate-300 block mb-1">API Key（本地加密存储于 data/settings.json，绝不上传）</label>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="粘贴你的 sk-... 密钥（本地 Ollama 可留空）"
+                className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-slate-300">
+                  模型名称{" "}
+                  <span className="text-emerald-400 font-mono text-[11px]">
+                    (上下文 {fmtCtxLimit(contextLimit)})
+                  </span>
+                </label>
+                {remoteModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setModelListOpen((v) => !v)}
+                    className="text-[11px] text-emerald-400 hover:text-emerald-300 flex items-center gap-0.5 cursor-pointer"
+                  >
+                    已获取 {remoteModels.length} 个
+                    <ChevronDown className={`w-3 h-3 transition-transform ${modelListOpen ? "rotate-180" : ""}`} />
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="手动输入模型 ID 或点击右侧一键获取"
+                  className="flex-1 min-w-0 rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-slate-100 font-mono text-[11.5px] focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels || !baseUrl.trim()}
+                  className="shrink-0 px-2.5 py-1.5 rounded-md bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+                >
+                  {fetchingModels ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  <span>{fetchingModels ? "获取中" : "获取模型"}</span>
+                </button>
+              </div>
+            </div>
+
+            {fetchError && (
+              <div className="rounded-md bg-rose-950/50 border border-rose-500/40 px-2.5 py-1.5 text-[11px] text-rose-300 flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span className="break-all">{fetchError}</span>
+              </div>
+            )}
+
+            {modelListOpen && remoteModels.length > 0 && (
+              <div className="rounded-lg bg-[#0d1526] border border-slate-700 overflow-hidden">
+                <div className="px-2.5 py-1.5 border-b border-slate-800 flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <input
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                    placeholder={`筛选模型（共 ${remoteModels.length} 个）...`}
+                    className="flex-1 bg-transparent text-slate-200 text-[11.5px] focus:outline-none placeholder:text-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setModelListOpen(false)}
+                    className="text-slate-500 hover:text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-36 overflow-y-auto divide-y divide-slate-800/70">
+                  {filteredModels.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setModel(m.id);
+                        if (m.context_limit >= 4096) setContextLimit(m.context_limit);
+                        setModelListOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                        m.id === model ? "bg-blue-600/25 text-blue-200" : "hover:bg-slate-800/80 text-slate-200"
+                      }`}
+                    >
+                      <span className="font-mono text-[11.5px] truncate">{m.id}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-emerald-300 shrink-0">
+                        {fmtCtxLimit(m.context_limit)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {saveError && (
+              <div className="rounded-md bg-rose-950/50 border border-rose-500/40 px-2.5 py-1.5 text-[11px] text-rose-300">
+                {saveError}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-700 flex items-center justify-between gap-2 shrink-0 bg-[#121b2e]">
+          <button
+            type="button"
+            onClick={onSkip}
+            className="px-3 py-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer transition"
+          >
+            暂不配置，先看看界面
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving || !baseUrl.trim() || !model.trim()}
+            className="px-4 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {saving ? "保存中..." : "保存并开始使用"}
           </button>
         </div>
       </div>

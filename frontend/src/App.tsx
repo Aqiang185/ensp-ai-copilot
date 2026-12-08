@@ -16,7 +16,7 @@ import type {
 import { DeviceSidebar } from "./components/DeviceSidebar";
 import { CenterViewMode, TerminalPane } from "./components/TerminalPane";
 import { AiAssistant } from "./components/AiAssistant";
-import { AboutUpdateModal, AddDeviceModal, AuditModal, PortScanModal, SettingsModal, SnapshotModal } from "./components/Modals";
+import { AboutUpdateModal, AddDeviceModal, AuditModal, OnboardingModal, PortScanModal, SettingsModal, SnapshotModal } from "./components/Modals";
 
 export default function App() {
   const [topoName, setTopoName] = useState<string>("");
@@ -46,6 +46,7 @@ export default function App() {
   const [portScanOpen, setPortScanOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [snapshotDevice, setSnapshotDevice] = useState<DeviceInfo | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -204,6 +205,15 @@ export default function App() {
     api.getLLMSettings().then((s) => {
       setLlmSettings(s);
       setAutoApprove(s.auto_approve_config);
+      let dismissed = false;
+      try {
+        dismissed = localStorage.getItem("ensp_onboarding_dismissed") === "1";
+      } catch {
+        // ignore
+      }
+      if (!s.has_api_key && !dismissed) {
+        setOnboardingOpen(true);
+      }
     }).catch(() => {});
     api.getAppInfo().then((info) => setAppInfo(info)).catch(() => {});
     const timer = setTimeout(() => {
@@ -801,7 +811,35 @@ export default function App() {
         updateInfo={updateInfo}
         checking={checkingUpdate}
         onCheckUpdate={() => runUpdateCheck(false)}
+        onOpenOnboarding={() => {
+          setAboutOpen(false);
+          setOnboardingOpen(true);
+        }}
         onClose={() => setAboutOpen(false)}
+      />
+
+      <OnboardingModal
+        open={onboardingOpen}
+        settings={llmSettings}
+        appInfo={appInfo}
+        onCompleted={(s) => {
+          setLlmSettings(s);
+          setOnboardingOpen(false);
+          try {
+            localStorage.setItem("ensp_onboarding_dismissed", "1");
+          } catch {
+            // ignore
+          }
+          notify("初始化配置已保存，现在可以上传 .topo 开始实验！");
+        }}
+        onSkip={() => {
+          setOnboardingOpen(false);
+          try {
+            localStorage.setItem("ensp_onboarding_dismissed", "1");
+          } catch {
+            // ignore
+          }
+        }}
       />
     </div>
   );

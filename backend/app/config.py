@@ -12,6 +12,7 @@ APP_AUTHOR = "阿强"
 APP_GITHUB_REPO = "Aqiang185/ensp-ai-copilot"
 APP_GITHUB_URL = f"https://github.com/{APP_GITHUB_REPO}"
 APP_RELEASES_URL = f"{APP_GITHUB_URL}/releases"
+APP_API_INVITE_URL = "https://minekuai.cn/r/7BFA9Z9F"
 
 IS_FROZEN = getattr(sys, "frozen", False)
 
