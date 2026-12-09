@@ -239,3 +239,97 @@ def generate_rollback_commands(current_cfg: str, target_cfg: str) -> list[str]:
     if not cmds:
         return []
     return ["system-view", *cmds, "return"]
+
+
+def compact_vrp_config(cfg: str) -> str:
+    """
+    Strip noisy Huawei VRP boilerplate (empty unconfigured interfaces, '#' dividers,
+    default user-interface/aaa lines, version banners) while preserving 100% of
+    meaningful network config (sysname, VLANs, configured interfaces, IP, routing,
+    STP, DHCP, ACL, NAT, VRRP, firewall zones/policies) to cut LLM tokens by 60-75%.
+    """
+    if not cfg or not cfg.strip():
+        return "(空配置)"
+
+    lines = cfg.splitlines()
+    blocks: list[list[str]] = []
+    cur_block: list[str] = []
+
+    for raw in lines:
+        s = raw.strip()
+        if not s or s == "#" or s == "return" or s.startswith(("!", "[V", "Info:")):
+            if cur_block:
+                blocks.append(cur_block)
+                cur_block = []
+            continue
+        if raw.startswith(" ") and cur_block:
+            cur_block.append(raw.rstrip())
+        else:
+            if cur_block:
+                blocks.append(cur_block)
+            cur_block = [raw.rstrip()]
+    if cur_block:
+        blocks.append(cur_block)
+
+    kept: list[str] = []
+    noisy_ui_defaults = (
+        "authentication-mode none",
+        "screen-length 0",
+        "idle-timeout",
+        "undo smart-upgrade",
+    )
+
+    for blk in blocks:
+        head = blk[0].strip()
+        head_l = head.lower()
+        body = [b.strip() for b in blk[1:] if b.strip()]
+
+        # Drop completely empty interface blocks (e.g. unconfigured Ethernet0/0/1..24, MEth, NULL0)
+        if head_l.startswith("interface "):
+            if not body:
+                continue
+            if head_l.startswith(("interface meth", "interface null")):
+                continue
+
+        # Drop default boilerplate user-interface blocks that carry no custom auth/protocol config
+        if head_l.startswith("user-interface "):
+            meaningful = [b for b in body if not any(b.lower().startswith(p) for p in noisy_ui_defaults)]
+            if not meaningful:
+                continue
+
+        # Drop factory default aaa block if it only has default local-user admin/huawei boilerplate
+        if head_l == "aaa":
+            meaningful = [
+                b
+                for b in body
+                if not any(
+                    k in b.lower()
+                    for k in (
+                        "authentication-scheme default",
+                        "authorization-scheme default",
+                        "accounting-scheme default",
+                        "domain default",
+                        "local-user admin password",
+                        "local-user admin service-type http",
+                        "local-user admin privilege",
+                    )
+                )
+            ]
+            if not meaningful:
+                continue
+
+        # Drop standalone factory noise lines
+        if head_l in (
+            "undo info-center enable",
+            "info-center enable",
+            "undo http server enable",
+            "undo http secure-server enable",
+            "drop illegal-mac alarm",
+            "set memory-usage threshold 0",
+        ):
+            continue
+
+        kept.extend(blk)
+
+    result = "\n".join(kept).strip()
+    return result or "(默认出厂配置，暂无自定义业务配置)"

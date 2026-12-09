@@ -104,6 +104,14 @@ async def connect_all_devices():
     return await session_pool.connect_all()
 
 
+@router.post("/invalidate-cache")
+async def invalidate_config_cache():
+    """Force-invalidate cached device configurations so the next AI request fetches fresh configs from eNSP."""
+    marked = session_pool.mark_config_dirty(None)
+    session_pool.clear_config_cache()
+    return {"cleared": True, "invalidated_count": marked}
+
+
 @router.post("/save-all")
 async def save_all_devices():
     """Concurrently save running configuration on all connected CLI devices."""
@@ -147,7 +155,8 @@ async def export_all_configs_zip():
             return dev.name, None, "未连接"
         try:
             cfg = await sess.get_current_configuration(by_ai=False)
-            save_config_snapshot(dev.id, dev.name, cfg, label="export", topo_name=topo_name)
+            snap = save_config_snapshot(dev.id, dev.name, cfg, label="export", topo_name=topo_name)
+            session_pool.set_cached_config(dev.id, cfg, snapshot_id=snap.id)
             return dev.name, cfg, None
         except Exception as exc:
             return dev.name, None, str(exc)
@@ -252,6 +261,7 @@ async def collect_device_config(device_id: str):
         label="manual",
         topo_name=session_pool.topology.topo_name,
     )
+    session_pool.set_cached_config(sess.device.id, cfg, snapshot_id=snap.id)
     return {
         "device": sess.device.name,
         "snapshot": snap.model_dump(),
@@ -349,6 +359,7 @@ async def rollback_device_to_snapshot(device_id: str, snapshot_id: str, payload:
         label="post-rollback",
         topo_name=session_pool.topology.topo_name,
     )
+    session_pool.set_cached_config(sess.device.id, post_cfg, snapshot_id=post_snap.id)
 
     return {
         "device": sess.device.name,

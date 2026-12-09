@@ -319,7 +319,8 @@ export default function App() {
             needsTurnBreak = true;
             const toolLabels: Record<string, string> = {
               get_topology: "正在读取拓扑结构与画布标注...",
-              get_all_configs: "正在采集全部已连接设备配置...",
+              get_device_config: `正在读取指定设备配置 (${Array.isArray(ev.args?.device_names) ? ev.args.device_names.join(", ") : ""})...`,
+              get_all_configs: "正在读取全部已连接设备配置...",
               run_display_command: `正在查询 ${ev.args?.device_name || ""} (${ev.args?.command || ""})...`,
               apply_config_commands: `正在向 ${ev.args?.device_name || ""} 下发配置...`,
               save_device_config: `正在保存 ${ev.args?.device_name || ""} 配置...`,
@@ -706,6 +707,18 @@ export default function App() {
     agentWsRef.current?.send(JSON.stringify({ type: "clear" }));
   };
 
+  const handleInvalidateCache = async () => {
+    try {
+      await api.invalidateConfigCache();
+      if (agentWsRef.current && agentWsRef.current.readyState === WebSocket.OPEN) {
+        agentWsRef.current.send(JSON.stringify({ type: "invalidate_cache" }));
+      }
+      notify("已清空设备配置缓存，下次对话将重新抓取 eNSP 最新配置");
+    } catch (e) {
+      notify(`刷新缓存失败: ${(e as Error).message}`);
+    }
+  };
+
   const handleNewChatSession = () => {
     if (running) return;
     agentWsRef.current?.send(JSON.stringify({ type: "new_session" }));
@@ -849,6 +862,7 @@ export default function App() {
         onStop={handleStopChat}
         onClear={handleClearChat}
         onCompact={handleCompactChat}
+        onInvalidateCache={handleInvalidateCache}
         onExportReport={handleExportReport}
         onApprove={handleApprove}
         onOpenSettings={() => setSettingsOpen(true)}

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import time
 import uuid
 from typing import Any
 
@@ -9,13 +11,51 @@ from app.core.topo_parser import topology_to_summary_dict
 from app.core.vrp_session import VrpTelnetSession
 from app.schemas import DeviceCreate, DeviceInfo, DeviceUpdate, TopologyModel
 
+CONFIG_CACHE_TTL_S = 300.0
+
 
 class SessionPool:
-    """Manages active topology, device registry, and VRP Telnet sessions."""
+    """Manages active topology, device registry, VRP Telnet sessions, and config cache."""
 
     def __init__(self) -> None:
         self.topology: TopologyModel = TopologyModel()
         self._sessions: dict[str, VrpTelnetSession] = {}
+        self._config_cache: dict[str, dict[str, Any]] = {}
+
+    def get_cached_config(self, device_id: str, max_age_s: float = CONFIG_CACHE_TTL_S) -> dict[str, Any] | None:
+        entry = self._config_cache.get(device_id)
+        if not entry or entry.get("dirty"):
+            return None
+        if (time.monotonic() - float(entry.get("ts", 0.0))) > max_age_s:
+            return None
+        return entry
+
+    def set_cached_config(self, device_id: str, config: str, snapshot_id: str | None = None) -> dict[str, Any]:
+        h = hashlib.sha1(config.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        entry = {
+            "config": config,
+            "hash": h,
+            "ts": time.monotonic(),
+            "snapshot_id": snapshot_id,
+            "dirty": False,
+        }
+        self._config_cache[device_id] = entry
+        return entry
+
+    def mark_config_dirty(self, device_id: str | None = None) -> int:
+        if device_id is None:
+            count = len(self._config_cache)
+            for entry in self._config_cache.values():
+                entry["dirty"] = True
+            return count
+        entry = self._config_cache.get(device_id)
+        if entry:
+            entry["dirty"] = True
+            return 1
+        return 0
+
+    def clear_config_cache(self) -> None:
+        self._config_cache.clear()
 
     def list_devices(self) -> list[DeviceInfo]:
         out: list[DeviceInfo] = []
@@ -52,6 +92,7 @@ class SessionPool:
 
     async def load_topology(self, topo: TopologyModel, persist: bool = True) -> TopologyModel:
         await self.disconnect_all()
+        self.clear_config_cache()
         self.topology = topo
         self._sessions = {d.id: VrpTelnetSession(d) for d in topo.devices}
         if persist:
@@ -104,6 +145,7 @@ class SessionPool:
 
     async def remove_device(self, device_id: str) -> bool:
         sess = self._sessions.pop(device_id, None)
+        self._config_cache.pop(device_id, None)
         if sess:
             await sess.disconnect()
         before = len(self.topology.devices)
@@ -127,6 +169,7 @@ class SessionPool:
             # Already marked connected: actively probe & wake (auto-reconnects if socket froze)
             await sess.wakeup(force_reconnect=False)
         else:
+            self.mark_config_dirty(device_id)
             await sess.connect()
         return dev
 
@@ -138,6 +181,8 @@ class SessionPool:
         if not sess:
             sess = VrpTelnetSession(dev)
             self._sessions[device_id] = sess
+        if force_reconnect:
+            self.mark_config_dirty(device_id)
         await sess.wakeup(force_reconnect=force_reconnect)
         return dev
 

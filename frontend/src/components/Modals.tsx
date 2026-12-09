@@ -1351,7 +1351,7 @@ export const AboutUpdateModal: React.FC<{
 }> = ({ open, appInfo, updateInfo, checking, onCheckUpdate, onOpenOnboarding, onClose }) => {
   if (!open) return null;
 
-  const version = appInfo?.version || updateInfo?.current_version || "0.5.0";
+  const version = appInfo?.version || updateInfo?.current_version || "0.5.1";
   const author = appInfo?.author || "阿强";
   const githubUrl = appInfo?.github_url || "https://github.com/Aqiang185/ensp-ai-copilot";
   const releasesUrl = appInfo?.releases_url || `${githubUrl}/releases`;

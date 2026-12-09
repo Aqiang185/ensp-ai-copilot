@@ -10,7 +10,7 @@ from openai import AsyncOpenAI
 
 from app.config import LLMSettings
 from app.core.prompts import DEEP_MODE_ADDON, SIMPLE_MODE_ADDON, SYSTEM_PROMPT
-from app.core.safety import find_dangerous_commands, save_config_snapshot
+from app.core.safety import compact_vrp_config, find_dangerous_commands, save_config_snapshot
 from app.core.session_pool import SessionPool
 
 EventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
@@ -20,16 +20,55 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_topology",
-            "description": "获取当前已加载 eNSP 拓扑的设备列表、连接状态、接口连线关系及画布标注信息。",
+            "description": "获取当前已加载 eNSP 拓扑的完整设备列表、连接状态、接口连线关系及画布标注信息（注意：拓扑摘要已自动注入系统上下文，通常无需重复调用）。",
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
     {
         "type": "function",
         "function": {
+            "name": "get_device_config",
+            "description": "按需获取指定一台或多台已连接 CLI 设备的当前运行配置。内置智能缓存、增量无变化跳过与 VRP 噪音精简；只需查看部分设备时优先用此工具替代 get_all_configs。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "device_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "要获取配置的设备名称列表，例如 ['LSW1', 'AR1']",
+                    },
+                    "force_refresh": {
+                        "type": "boolean",
+                        "description": "是否强制绕过缓存重新从设备抓取（默认 false）",
+                    },
+                    "full_raw": {
+                        "type": "boolean",
+                        "description": "是否返回未经精简的完整原始配置（包含默认 aaa/user-interface/空白接口等，默认 false）",
+                    },
+                },
+                "required": ["device_names"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_all_configs",
-            "description": "批量获取所有已连接 CLI 设备的当前运行配置（display current-configuration），并自动记录配置快照。",
-            "parameters": {"type": "object", "properties": {}, "required": []},
+            "description": "批量获取所有已连接 CLI 设备的当前运行配置（支持智能缓存、增量无变化跳过与 VRP 默认噪音精简），并自动记录配置快照。若只需查看个别设备，请优先使用 get_device_config。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "force_refresh": {
+                        "type": "boolean",
+                        "description": "是否强制绕过缓存重新从所有设备抓取（默认 false）",
+                    },
+                    "full_raw": {
+                        "type": "boolean",
+                        "description": "是否返回未经精简的完整原始配置（默认 false）",
+                    },
+                },
+                "required": [],
+            },
         },
     },
     {
@@ -200,6 +239,164 @@ class EnspAgentOrchestrator:
             "error": f"设备 {dev_name} 不存在或未连接。当前已连接的设备列表: {', '.join(available) if available else '无'}"
         }
 
+    def _format_topology_context(self) -> str:
+        """Render a compact, token-efficient summary of the currently loaded topology for System Context."""
+        summary = self.pool.get_topology_summary()
+        topo_name = summary.get("topo_name") or "untitled"
+        devices = summary.get("devices") or []
+        links = summary.get("links") or []
+        notes = summary.get("canvas_notes") or []
+
+        if not devices:
+            return f"\n### 当前拓扑上下文（{topo_name}）\n当前尚未加载任何设备。\n"
+
+        lines = [f"\n### 当前拓扑上下文（{topo_name}，共 {len(devices)} 台设备，已自动注入无需重复调用 get_topology）"]
+        lines.append("**设备清单**：")
+        for d in devices:
+            cli_flag = "" if d.get("cli_capable", True) else " [无CLI/PC]"
+            conn_flag = "已连接" if d.get("connected") else ("仅标注" if not d.get("cli_capable", True) else "未连接")
+            ann = d.get("annotations") or []
+            ann_str = f" | 标注: {'; '.join(ann[:3])}" if ann else ""
+            lines.append(
+                f"- `{d.get('name')}` ({d.get('model')}, {d.get('role')}{cli_flag}, {conn_flag}){ann_str}"
+            )
+
+        if links:
+            lines.append("**连线关系**：")
+            for ln in links[:60]:
+                s_if = ln.get("src_interface") or "?"
+                d_if = ln.get("dst_interface") or "?"
+                lines.append(f"- `{ln.get('src_device')}` {s_if} <-> `{ln.get('dst_device')}` {d_if}")
+            if len(links) > 60:
+                lines.append(f"- ...（其余 {len(links) - 60} 条连线可用 `get_topology` 查看）")
+
+        if notes:
+            lines.append("**画布要求/标注**：")
+            for note in notes[:10]:
+                txt = str(note).strip()
+                if txt:
+                    lines.append(f"- {txt[:240]}")
+
+        return "\n".join(lines) + "\n"
+
+    async def _fetch_configs_for_devices(
+        self,
+        devs: list[Any],
+        force_refresh: bool,
+        full_raw: bool,
+        emit: EventEmitter,
+        seen_config_hashes: dict[str, str] | None,
+    ) -> tuple[dict[str, Any], int, int, int]:
+        """Fetch configs with cache lookup, concurrent live fallback, VRP compaction, and incremental diff."""
+        cached_entries: dict[str, dict[str, Any]] = {}
+        need_fetch: list[Any] = []
+        for dev in devs:
+            entry = None if force_refresh else self.pool.get_cached_config(dev.id)
+            if entry is not None:
+                cached_entries[dev.id] = entry
+            else:
+                need_fetch.append(dev)
+
+        if cached_entries and not need_fetch:
+            await emit(
+                {
+                    "type": "status",
+                    "message": f"命中配置缓存（{len(cached_entries)} 台设备，0ms）",
+                }
+            )
+        elif cached_entries and need_fetch:
+            await emit(
+                {
+                    "type": "status",
+                    "message": f"命中 {len(cached_entries)} 台缓存，正在并发采集其余 {len(need_fetch)} 台设备配置...",
+                }
+            )
+        elif need_fetch:
+            await emit(
+                {
+                    "type": "status",
+                    "message": f"正在并发采集 {len(need_fetch)} 台设备的配置信息...",
+                }
+            )
+
+        async def _fetch_one(dev: Any):
+            sess = self.pool.get_session(dev.id)
+            if not sess:
+                return dev.id, dev.name, {"error": "会话不存在"}, None
+            cfg = await sess.get_current_configuration(by_ai=True)
+            snap = save_config_snapshot(
+                dev.id, dev.name, cfg, label="collect", topo_name=self.pool.topology.topo_name
+            )
+            entry = self.pool.set_cached_config(dev.id, cfg, snapshot_id=snap.id)
+            return dev.id, dev.name, None, entry
+
+        fetched_entries: dict[str, dict[str, Any]] = {}
+        fetch_errors: dict[str, str] = {}
+        if need_fetch:
+            raw_results = await asyncio.gather(
+                *[_fetch_one(d) for d in need_fetch],
+                return_exceptions=True,
+            )
+            for dev, item in zip(need_fetch, raw_results):
+                if isinstance(item, Exception):
+                    fetch_errors[dev.id] = str(item)
+                else:
+                    did, _dname, err_obj, entry = item
+                    if err_obj:
+                        fetch_errors[did] = err_obj["error"]
+                    elif entry is not None:
+                        fetched_entries[did] = entry
+
+        configs: dict[str, Any] = {}
+        cache_hits = 0
+        live_fetches = 0
+        unchanged_count = 0
+
+        for dev in devs:
+            if dev.id in fetch_errors:
+                configs[dev.name] = {"error": fetch_errors[dev.id]}
+                continue
+            from_cache = dev.id in cached_entries
+            entry = cached_entries.get(dev.id) or fetched_entries.get(dev.id)
+            if entry is None:
+                configs[dev.name] = {"error": "未能获取设备配置"}
+                continue
+
+            if from_cache:
+                cache_hits += 1
+            else:
+                live_fetches += 1
+
+            cfg_hash = entry["hash"]
+            if (
+                seen_config_hashes is not None
+                and not force_refresh
+                and not full_raw
+                and seen_config_hashes.get(dev.name) == cfg_hash
+            ):
+                unchanged_count += 1
+                configs[dev.name] = {
+                    "status": "unchanged",
+                    "cached": from_cache,
+                    "snapshot_id": entry.get("snapshot_id"),
+                    "note": "配置自本会话上次查看后无变化，直接参考前文配置即可",
+                }
+                continue
+
+            if seen_config_hashes is not None:
+                seen_config_hashes[dev.name] = cfg_hash
+
+            raw_cfg = entry["config"]
+            out_cfg = raw_cfg if full_raw else compact_vrp_config(raw_cfg)
+            configs[dev.name] = {
+                "snapshot_id": entry.get("snapshot_id"),
+                "cached": from_cache,
+                "compacted": not full_raw,
+                "config": out_cfg,
+            }
+
+        return configs, cache_hits, live_fetches, unchanged_count
+
     async def _execute_tool(
         self,
         name: str,
@@ -207,6 +404,7 @@ class EnspAgentOrchestrator:
         emit: EventEmitter,
         auto_approve: bool,
         cancel_event: asyncio.Event,
+        seen_config_hashes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if cancel_event.is_set():
             raise asyncio.CancelledError("任务已停止")
@@ -214,39 +412,74 @@ class EnspAgentOrchestrator:
         if name == "get_topology":
             return self.pool.get_topology_summary()
 
+        if name == "get_device_config":
+            raw_names = args.get("device_names") or []
+            if isinstance(raw_names, str):
+                raw_names = [raw_names]
+            req_names = [str(n).strip() for n in raw_names if str(n).strip()]
+            if not req_names:
+                return {"error": "请通过 device_names 指定至少一台设备名称。"}
+            force_refresh = bool(args.get("force_refresh", False))
+            full_raw = bool(args.get("full_raw", False))
+
+            target_devs = []
+            missing_configs: dict[str, Any] = {}
+            seen_ids: set[str] = set()
+            all_devs = self.pool.list_devices()
+            by_lower = {d.name.strip().lower(): d for d in all_devs}
+
+            for rname in req_names:
+                dev = by_lower.get(rname.lower())
+                if not dev:
+                    missing_configs[rname] = self._device_not_found_error(rname)
+                elif not dev.cli_capable:
+                    missing_configs[dev.name] = {"error": f"{dev.name} 为非 CLI 设备（如虚拟 PC），无 VRP 配置。"}
+                elif not dev.connected:
+                    missing_configs[dev.name] = {"error": f"设备 {dev.name} 当前未连接，请先在左侧连接设备。"}
+                elif dev.id not in seen_ids:
+                    seen_ids.add(dev.id)
+                    target_devs.append(dev)
+
+            configs: dict[str, Any] = dict(missing_configs)
+            cache_hits = live_fetches = unchanged_count = 0
+            if target_devs:
+                fetched_map, cache_hits, live_fetches, unchanged_count = await self._fetch_configs_for_devices(
+                    devs=target_devs,
+                    force_refresh=force_refresh,
+                    full_raw=full_raw,
+                    emit=emit,
+                    seen_config_hashes=seen_config_hashes,
+                )
+                configs.update(fetched_map)
+
+            return {
+                "device_count": len(configs),
+                "cache_hits": cache_hits,
+                "live_fetches": live_fetches,
+                "unchanged_count": unchanged_count,
+                "configs": configs,
+            }
+
         if name == "get_all_configs":
             connected_devs = [d for d in self.pool.list_devices() if d.connected and d.cli_capable]
             if not connected_devs:
                 return {"error": "当前没有已连接的 CLI 设备，请先在左侧连接设备。"}
-            await emit(
-                {
-                    "type": "status",
-                    "message": f"正在并发采集 {len(connected_devs)} 台设备的配置信息...",
-                }
+            force_refresh = bool(args.get("force_refresh", False))
+            full_raw = bool(args.get("full_raw", False))
+            configs, cache_hits, live_fetches, unchanged_count = await self._fetch_configs_for_devices(
+                devs=connected_devs,
+                force_refresh=force_refresh,
+                full_raw=full_raw,
+                emit=emit,
+                seen_config_hashes=seen_config_hashes,
             )
-
-            async def _fetch_one(dev):
-                sess = self.pool.get_session(dev.id)
-                if not sess:
-                    return dev.name, {"error": "会话不存在"}
-                cfg = await sess.get_current_configuration(by_ai=True)
-                snap = save_config_snapshot(
-                    dev.id, dev.name, cfg, label="collect", topo_name=self.pool.topology.topo_name
-                )
-                return dev.name, {"snapshot_id": snap.id, "config": cfg}
-
-            raw_results = await asyncio.gather(
-                *[_fetch_one(d) for d in connected_devs],
-                return_exceptions=True,
-            )
-            configs: dict[str, Any] = {}
-            for dev, item in zip(connected_devs, raw_results):
-                if isinstance(item, Exception):
-                    configs[dev.name] = {"error": str(item)}
-                else:
-                    dname, payload = item
-                    configs[dname] = payload
-            return {"device_count": len(configs), "configs": configs}
+            return {
+                "device_count": len(configs),
+                "cache_hits": cache_hits,
+                "live_fetches": live_fetches,
+                "unchanged_count": unchanged_count,
+                "configs": configs,
+            }
 
         if name == "run_display_command":
             dev_name = str(args.get("device_name", "")).strip()
@@ -323,9 +556,13 @@ class EnspAgentOrchestrator:
                             "message": "编辑后的命令列表为空，已取消下发。",
                         }
 
-            # Take pre-change snapshot
+            # Take pre-change snapshot (reuse fresh <=30s cache to avoid redundant Telnet pull)
             try:
-                pre_cfg = await sess.get_current_configuration(by_ai=True)
+                cached_pre = self.pool.get_cached_config(sess.device.id, max_age_s=30.0)
+                if cached_pre is not None:
+                    pre_cfg = cached_pre["config"]
+                else:
+                    pre_cfg = await sess.get_current_configuration(by_ai=True)
                 pre_snap = save_config_snapshot(
                     sess.device.id,
                     sess.device.name,
@@ -337,6 +574,8 @@ class EnspAgentOrchestrator:
             except Exception:
                 pre_snap_id = None
 
+            # Mark dirty before applying mutations so any cancel/failure won't serve stale cache
+            self.pool.mark_config_dirty(sess.device.id)
             await sess.ensure_user_view(by_ai=True)
             results: list[dict[str, Any]] = []
             had_error = False
@@ -367,7 +606,7 @@ class EnspAgentOrchestrator:
                 if res.has_error:
                     had_error = True
 
-            # Post-change snapshot
+            # Post-change snapshot & refresh cache with latest config
             try:
                 post_cfg = await sess.get_current_configuration(by_ai=True)
                 post_snap = save_config_snapshot(
@@ -378,8 +617,10 @@ class EnspAgentOrchestrator:
                     topo_name=self.pool.topology.topo_name,
                 )
                 post_snap_id = post_snap.id
+                self.pool.set_cached_config(sess.device.id, post_cfg, snapshot_id=post_snap_id)
             except Exception:
                 post_snap_id = None
+                self.pool.mark_config_dirty(sess.device.id)
 
             await emit({"type": "device_done", "device": dev_name, "has_error": had_error})
             return {
@@ -435,10 +676,18 @@ class EnspAgentOrchestrator:
         emit: EventEmitter,
         cancel_event: asyncio.Event,
         session_usage: dict[str, int] | None = None,
+        seen_config_hashes: dict[str, str] | None = None,
     ) -> str:
         client = self._get_client()
         base_sys_prompt = (self.settings.system_prompt or "").strip() or SYSTEM_PROMPT
-        sys_prompt = base_sys_prompt + "\n" + (DEEP_MODE_ADDON if mode == "deep" else SIMPLE_MODE_ADDON)
+        topo_ctx = self._format_topology_context()
+        sys_prompt = (
+            base_sys_prompt
+            + "\n"
+            + (DEEP_MODE_ADDON if mode == "deep" else SIMPLE_MODE_ADDON)
+            + "\n"
+            + topo_ctx
+        )
         max_turns = self.settings.max_agent_turns if mode == "deep" else min(6, self.settings.max_agent_turns)
         context_limit = (
             self.settings.context_limit
@@ -658,6 +907,7 @@ class EnspAgentOrchestrator:
                         emit=emit,
                         auto_approve=auto_approve,
                         cancel_event=cancel_event,
+                        seen_config_hashes=seen_config_hashes,
                     )
                 except asyncio.CancelledError:
                     raise

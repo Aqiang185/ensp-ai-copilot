@@ -340,7 +340,7 @@ export const DeviceSidebar: React.FC<Props> = ({
       <div className="px-2.5 py-2 border-t border-slate-800 bg-[#101727] shrink-0 space-y-1.5 text-[11px]">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0 text-slate-400">
-            <span className="font-mono text-slate-300">v{appInfo?.version || "0.5.0"}</span>
+            <span className="font-mono text-slate-300">v{appInfo?.version || "0.5.1"}</span>
             <span className="text-slate-600">·</span>
             <span className="truncate">作者：{appInfo?.author || "阿强"}</span>
           </div>

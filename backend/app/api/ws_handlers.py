@@ -73,6 +73,8 @@ async def terminal_ws(websocket: WebSocket, device_id: str):
                 data = str(msg.get("data", ""))
                 if sess.connected:
                     await sess.send_user_input(data)
+                    if "\r" in data or "\n" in data:
+                        session_pool.mark_config_dirty(device_id)
             elif msg_type == "ping":
                 await websocket.send_json(
                     {
@@ -98,6 +100,7 @@ async def agent_ws(websocket: WebSocket, session_id: str):
     active_chat_id: str = active_sess["id"]
     chat_history: list[dict[str, Any]] = list(active_sess.get("messages") or [])
     session_usage: dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
+    seen_config_hashes: dict[str, str] = {}
     active_task: asyncio.Task[None] | None = None
     active_cancel: asyncio.Event | None = None
     active_orchestrator: EnspAgentOrchestrator | None = None
@@ -123,6 +126,7 @@ async def agent_ws(websocket: WebSocket, session_id: str):
         session_usage["prompt"] = 0
         session_usage["completion"] = 0
         session_usage["total"] = 0
+        seen_config_hashes.clear()
 
     # Restore persisted multi-session list and active chat history on connect
     await emit_sessions(replace_messages=True)
@@ -212,6 +216,12 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                 await emit_sessions(replace_messages=True)
                 continue
 
+            if msg_type == "invalidate_cache":
+                session_pool.clear_config_cache()
+                seen_config_hashes.clear()
+                await emit({"type": "cache_invalidated"})
+                continue
+
             if msg_type == "clear":
                 chat_history.clear()
                 session_store = update_chat_session_messages(current_topo_name, active_chat_id, [])
@@ -235,6 +245,7 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                         chat_history[:] = [
                             {"role": "assistant", "content": f"**[已压缩历史上下文摘要]**\n\n{summary}"}
                         ]
+                        seen_config_hashes.clear()
                         session_store = update_chat_session_messages(
                             current_topo_name, active_chat_id, chat_history
                         )
@@ -313,6 +324,7 @@ async def agent_ws(websocket: WebSocket, session_id: str):
                             emit=emit,
                             cancel_event=cancel_ev,
                             session_usage=session_usage,
+                            seen_config_hashes=seen_config_hashes,
                         )
                         chat_history.append({"role": "user", "content": p})
                         chat_history.append({"role": "assistant", "content": reply})

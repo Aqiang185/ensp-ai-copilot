@@ -390,3 +390,197 @@ Vlanif20                 20    Backup       -           192.168.20.254
 
     deleted = await delete_prompt_template(custom["id"])
     assert not any(t["id"] == custom["id"] for t in deleted["templates"])
+
+
+def test_compact_vrp_config_and_session_pool_cache():
+    from app.core.safety import compact_vrp_config
+    from app.core.session_pool import SessionPool
+
+    raw_cfg = """
+!Software Version V200R003C00
+#
+sysname LSW1
+#
+vlan batch 10 20
+#
+aaa
+ authentication-scheme default
+ authorization-scheme default
+ accounting-scheme default
+ domain default
+ domain default_admin
+ local-user admin password cipher %$%$xxxx%$%$
+ local-user admin service-type http
+#
+interface Vlanif10
+ ip address 192.168.10.1 255.255.255.0
+#
+interface Ethernet0/0/1
+ port link-type access
+ port default vlan 10
+#
+interface Ethernet0/0/2
+#
+interface Ethernet0/0/3
+#
+interface NULL0
+#
+user-interface con 0
+ authentication-mode password
+user-interface vty 0 4
+#
+return
+"""
+    compacted = compact_vrp_config(raw_cfg)
+    assert "sysname LSW1" in compacted
+    assert "vlan batch 10 20" in compacted
+    assert "interface Vlanif10" in compacted
+    assert "192.168.10.1 255.255.255.0" in compacted
+    assert "interface Ethernet0/0/1" in compacted
+    assert "port default vlan 10" in compacted
+    # Noise stripped
+    assert "interface Ethernet0/0/2" not in compacted
+    assert "interface Ethernet0/0/3" not in compacted
+    assert "interface NULL0" not in compacted
+    assert "Software Version" not in compacted
+    assert "authentication-scheme default" not in compacted
+    assert "user-interface vty 0 4" not in compacted
+
+    # SessionPool cache lifecycle
+    pool = SessionPool()
+    entry = pool.set_cached_config("dev-1", raw_cfg, snapshot_id="snap-1")
+    assert entry["snapshot_id"] == "snap-1"
+    hit = pool.get_cached_config("dev-1")
+    assert hit is not None and hit["hash"] == entry["hash"]
+
+    assert pool.mark_config_dirty("dev-1") == 1
+    assert pool.get_cached_config("dev-1") is None
+
+    pool.set_cached_config("dev-1", raw_cfg, snapshot_id="snap-2")
+    pool.clear_config_cache()
+    assert pool.get_cached_config("dev-1") is None
+
+
+@pytest.mark.asyncio
+async def test_agent_config_cache_and_incremental_diff():
+    import asyncio
+
+    from app.config import LLMSettings
+    from app.core.agent import EnspAgentOrchestrator
+    from app.core.mock_vrp import MockHuaweiSwitch, MockVrpTelnetServer
+    from app.core.session_pool import SessionPool
+    from app.schemas import DeviceInfo, LinkInfo, TopologyModel
+
+    sw1 = MockHuaweiSwitch("LSW1")
+    sw2 = MockHuaweiSwitch("LSW2")
+    srv1 = MockVrpTelnetServer("127.0.0.1", 0, sw1)
+    srv2 = MockVrpTelnetServer("127.0.0.1", 0, sw2)
+    p1 = await srv1.start()
+    p2 = await srv2.start()
+
+    pool = SessionPool()
+    topo = TopologyModel(
+        topo_name="cache_test",
+        devices=[
+            DeviceInfo(id="d1", name="LSW1", model="S3700", role="switch", host="127.0.0.1", port=p1),
+            DeviceInfo(id="d2", name="LSW2", model="S3700", role="switch", host="127.0.0.1", port=p2),
+        ],
+        links=[
+            LinkInfo(
+                src_device="LSW1",
+                src_interface="Ethernet0/0/5",
+                dst_device="LSW2",
+                dst_interface="Ethernet0/0/5",
+            )
+        ],
+        raw_notes=["VLAN 10 互通"],
+    )
+    await pool.load_topology(topo, persist=False)
+    await pool.connect_all()
+
+    events: list[dict] = []
+
+    async def emit(ev: dict):
+        events.append(ev)
+
+    try:
+        orch = EnspAgentOrchestrator(pool=pool, settings=LLMSettings(api_key="test", model="mock"))
+        topo_ctx = orch._format_topology_context()
+        assert "LSW1" in topo_ctx and "LSW2" in topo_ctx and "Ethernet0/0/5" in topo_ctx and "VLAN 10 互通" in topo_ctx
+
+        seen: dict[str, str] = {}
+        cancel = asyncio.Event()
+
+        # 1. First targeted get_device_config -> live fetch, compacted
+        res1 = await orch._execute_tool(
+            "get_device_config",
+            {"device_names": ["LSW1"]},
+            emit,
+            True,
+            cancel,
+            seen_config_hashes=seen,
+        )
+        assert res1["live_fetches"] == 1
+        assert res1["cache_hits"] == 0
+        assert res1["configs"]["LSW1"]["cached"] is False
+        assert res1["configs"]["LSW1"]["compacted"] is True
+        assert "LSW1" in seen
+
+        # 2. Second call in same session -> cache hit AND unchanged skip!
+        res2 = await orch._execute_tool(
+            "get_device_config",
+            {"device_names": ["LSW1"]},
+            emit,
+            True,
+            cancel,
+            seen_config_hashes=seen,
+        )
+        assert res2["cache_hits"] == 1
+        assert res2["live_fetches"] == 0
+        assert res2["unchanged_count"] == 1
+        assert res2["configs"]["LSW1"]["status"] == "unchanged"
+
+        # 3. Call with fresh seen dict -> still hits memory cache (0ms, no Telnet) and returns config
+        res3 = await orch._execute_tool(
+            "get_device_config",
+            {"device_names": ["LSW1"]},
+            emit,
+            True,
+            cancel,
+            seen_config_hashes={},
+        )
+        assert res3["cache_hits"] == 1
+        assert res3["live_fetches"] == 0
+        assert res3["configs"]["LSW1"]["cached"] is True
+        assert "config" in res3["configs"]["LSW1"]
+
+        # 4. force_refresh=True bypasses both cache & unchanged
+        res4 = await orch._execute_tool(
+            "get_device_config",
+            {"device_names": ["LSW1"], "force_refresh": True},
+            emit,
+            True,
+            cancel,
+            seen_config_hashes=seen,
+        )
+        assert res4["live_fetches"] == 1
+        assert res4["cache_hits"] == 0
+        assert "config" in res4["configs"]["LSW1"]
+
+        # 5. get_all_configs reuses LSW1 cache and live-fetches LSW2
+        res5 = await orch._execute_tool(
+            "get_all_configs",
+            {},
+            emit,
+            True,
+            cancel,
+            seen_config_hashes=seen,
+        )
+        assert res5["cache_hits"] == 1
+        assert res5["live_fetches"] == 1
+        assert res5["configs"]["LSW1"]["status"] == "unchanged"
+        assert "config" in res5["configs"]["LSW2"]
+    finally:
+        await pool.disconnect_all()
+        await srv1.stop()
+        await srv2.stop()

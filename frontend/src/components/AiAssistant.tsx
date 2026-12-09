@@ -27,6 +27,7 @@ import {
   MessageSquare,
   Copy,
   Check,
+  RefreshCw,
 } from "lucide-react";
 import type { ApprovalRequest, ChatMessage, ChatSessionSummary, CommandProgressItem, LLMSettings, PromptTemplateItem, TokenTelemetry } from "../types";
 
@@ -62,6 +63,7 @@ interface Props {
   onStop: () => void;
   onClear: () => void;
   onCompact: () => void;
+  onInvalidateCache: () => void;
   onExportReport: () => void;
   onApprove: (planId: string, approved: boolean, editedCommands?: string[]) => void;
   onOpenSettings: () => void;
@@ -255,6 +257,7 @@ export const AiAssistant: React.FC<Props> = ({
   onStop,
   onClear,
   onCompact,
+  onInvalidateCache,
   onExportReport,
   onApprove,
   onOpenSettings,
@@ -583,6 +586,17 @@ export const AiAssistant: React.FC<Props> = ({
                 </>
               )}
             </div>
+
+            <button
+              type="button"
+              disabled={running}
+              onClick={onInvalidateCache}
+              className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition shrink-0"
+              title="清空设备配置缓存，下次对话将重新从 eNSP 抓取最新配置"
+            >
+              <RefreshCw className="w-3 h-3" />
+              刷新缓存
+            </button>
           </div>
           {llmSettings?.profiles && llmSettings.profiles.length > 1 ? (
             <select

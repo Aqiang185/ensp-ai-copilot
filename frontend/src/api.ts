@@ -147,6 +147,9 @@ export const api = {
   collectDeviceConfig: (id: string) =>
     req<{ device: string; snapshot: SnapshotMeta; config: string }>(`/api/devices/${id}/config`),
 
+  invalidateConfigCache: () =>
+    req<{ cleared: boolean; invalidated_count: number }>("/api/devices/invalidate-cache", { method: "POST" }),
+
   getSnapshots: (id: string) => req<{ device: string; snapshots: SnapshotMeta[] }>(`/api/devices/${id}/snapshots`),
 
   getSnapshotDiff: (fromId: string, toId: string) =>
